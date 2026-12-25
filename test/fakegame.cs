@@ -37,7 +37,7 @@ static class FakeGame
         {
             double sec = (DateTime.UtcNow - started).TotalSeconds;
             Provider.isConnected = sec > 5;                         // はじめの 5 秒はタイトル画面
-            if (sec > 14) me.transform.position = new Vector3(260, 0, 20);   // 町を離れる
+            me.transform.position = sec > 14 && sec < 46 ? new Vector3(260, 0, 20) : new Vector3(50, 0, -80);   // 町を離れて、戻る
             update.Invoke(loader, null);
             Action now = (Action)tick.GetValue(loader);
             string name = now == null ? "(none)" : now.Target.GetType().Assembly.GetName().Name;

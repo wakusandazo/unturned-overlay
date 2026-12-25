@@ -92,6 +92,15 @@ namespace SDG.Unturned
     public class LevelItems { static List<ItemSpawnpoint>[,] s = Make(); static List<ItemSpawnpoint>[,] Make() { List<ItemSpawnpoint>[,] x = new List<ItemSpawnpoint>[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) { x[i, j] = new List<ItemSpawnpoint>(); for (int k = 0; k < 10; k++) x[i, j].Add(new ItemSpawnpoint()); } return x; } public static List<ItemSpawnpoint>[,] spawns { get { return s; } } }
     public class ZombieSpawnpoint { }
     public class LevelZombies { static List<ZombieSpawnpoint>[] z = { new List<ZombieSpawnpoint> { new ZombieSpawnpoint() } }; public static List<ZombieSpawnpoint>[] zombies { get { return z; } } }
+    public enum EZombieSpeciality { NONE, NORMAL, MEGA, BOSS_FIRE }
+    public class Zombie : MonoBehaviour { public bool isDead; public EZombieSpeciality speciality; public bool isMega { get { return speciality != EZombieSpeciality.NORMAL; } } }
+    public class ZombieRegion { public List<Zombie> zombies { get; set; } }
+    public class ZombieManager
+    {
+        static ZombieRegion[] r = { new ZombieRegion { zombies = new List<Zombie> { Make(EZombieSpeciality.BOSS_FIRE, 150, 180), Make(EZombieSpeciality.MEGA, 120, -200), Make(EZombieSpeciality.NORMAL, 0, 0) } } };
+        static Zombie Make(EZombieSpeciality s, float x, float z) { Zombie a = new Zombie { speciality = s }; a.transform.position = new Vector3(x, 0, z); return a; }
+        public static ZombieRegion[] regions { get { return r; } }
+    }
     public class LevelNavigation
     {
         static List<Bounds> b = new List<Bounds> { new Bounds { min = new Vector3(-200, 0, -250), max = new Vector3(150, 0, 60) } };

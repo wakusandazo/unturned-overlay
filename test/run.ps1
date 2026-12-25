@@ -100,6 +100,10 @@ $cfg = [xml](Get-Content "$app\config.xml" -Raw)
 $item = $cfg.Config.Timers.TimerItem | Where-Object Source -eq "Items.Respawn_Time"
 $zombie = $cfg.Config.Timers.TimerItem | Where-Object Source -eq "Zombies.Respawn_Day_Time"
 if ($item.EndUtcTicks -ne "0" -and $zombie.EndUtcTicks -eq "0") { Say "ok: leaving the area started the item timer only (singleplayer)" } else { Say "NG: leave trigger item=$($item.EndUtcTicks) zombie=$($zombie.EndUtcTicks)"; $bad = $true }
+Start-Sleep 14
+Shot "3-areas-back"
+$item = ([xml](Get-Content "$app\config.xml" -Raw)).Config.Timers.TimerItem | Where-Object Source -eq "Items.Respawn_Time"
+if ($item.EndUtcTicks -eq "0") { Say "ok: coming back reset the item timer" } else { Say "NG: timer not reset"; $bad = $true }
 Alive "settings"
 
 # 4. 新しい版を開くと、動いている前の版から引き継ぐか

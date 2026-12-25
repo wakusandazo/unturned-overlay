@@ -1,6 +1,6 @@
 ﻿// Unturned 連携モジュールの中身 (GameLinkLoader.cs が読み込み、ゲームを起動したまま差し替えられる)
 // Version は、このファイルを変えたときだけ上げる (Overlay.cs の LinkVersion とそろえる)。
-// 地図の有無、自分の現在地と死亡地点、自分が離れた場所の再出現、地名、マーカーなどを、このPC内のオーバーレイへ送ります。
+// 地図の有無、自分の現在地と死亡地点、ボスの位置 (シングルと PvE だけ)、自分が離れた場所の再出現、地名、マーカーなどを、このPC内のオーバーレイへ送ります。
 // ほかのプレイヤーについて送るのは、ゲーム内の地図にも出る「同じグループのマーカー」だけです。
 // ゲームの状態を変えるのは、オーバーレイから自分のマーカーを置く / 消すときだけです。
 // BattlEye を有効にして起動したときは、ゲーム側の仕様で読み込まれません。
@@ -17,7 +17,7 @@ namespace UnturnedOverlayLink
 {
     public class Sender
     {
-        const int Version = 15;
+        const int Version = 16;
         const int Port = 47123;
         UdpClient udp;
         IPEndPoint target;
@@ -35,7 +35,10 @@ namespace UnturnedOverlayLink
         readonly HashSet<int> lootedCells = new HashSet<int>();
         int zone = -1, zoneCandidate = -1, cell = -1, carried = -1;
         float zoneSince, zoneEntered, nextAreaCheck;
-        string areaLevel = "", left = "";
+        string areaLevel = "", left = "", back = "";
+        int lastLeft = -1;         // 最後に離れたエリア (戻ってきたかの判定用)
+        float nextBossSearch;
+        readonly List<string> bosses = new List<string>();
 
         public void Start()
         {
@@ -141,8 +144,8 @@ namespace UnturnedOverlayLink
                 leftZones.Clear();
                 leftCells.Clear();
                 lootedCells.Clear();
-                zone = zoneCandidate = cell = carried = -1;
-                left = "";
+                zone = zoneCandidate = cell = carried = lastLeft = -1;
+                left = back = "";
             }
             Vector3 position = player.transform.position;
 
@@ -155,11 +158,23 @@ namespace UnturnedOverlayLink
                 if (zone >= 0)
                 {
                     leftZones[zone] = zoneSince;
-                    if (zoneSince - zoneEntered >= 5f) left = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                    if (zoneSince - zoneEntered >= 5f)
+                    {
+                        left = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                        lastLeft = zone;
+                    }
                 }
                 zone = here;
                 zoneEntered = zoneSince;
-                if (zone >= 0) leftZones.Remove(zone);
+                if (zone >= 0)
+                {
+                    leftZones.Remove(zone);
+                    if (zone == lastLeft)
+                    {
+                        back = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                        lastLeft = -1;
+                    }
+                }
             }
 
             byte cx, cy;
@@ -173,6 +188,26 @@ namespace UnturnedOverlayLink
                 lootedCells.Remove(cell);
                 cell = nowCell;
                 leftCells.Remove(cell);
+            }
+        }
+
+        // ボスとメガゾンビ。救援物資と同じく、シングルプレイか PvE サーバーだけで調べる
+        void SearchBosses()
+        {
+            if (Time.realtimeSinceStartup < nextBossSearch) return;
+            nextBossSearch = Time.realtimeSinceStartup + 0.5f;
+            bosses.Clear();
+            if ((!Provider.isServer && Provider.isPvP) || ZombieManager.regions == null) return;
+            foreach (ZombieRegion region in ZombieManager.regions)
+            {
+                if (region == null || region.zombies == null) continue;
+                foreach (Zombie z in region.zombies)
+                {
+                    if (z == null || z.isDead || !z.isMega) continue;
+                    Vector2 p = Project(z.transform.position);
+                    bosses.Add(Num(p.x) + "," + Num(p.y) + "," + (z.speciality == EZombieSpeciality.MEGA ? "メガゾンビ" : "ボス"));
+                    if (bosses.Count >= 20) return;
+                }
             }
         }
 
@@ -345,7 +380,7 @@ namespace UnturnedOverlayLink
                     placesLevel = "";
                     dropIds.Clear();
                     areaLevel = "";
-                    left = "";
+                    left = back = "";
                 }
                 return sb.ToString();
             }
@@ -358,8 +393,10 @@ namespace UnturnedOverlayLink
             if (hasChart || hasGps) lastMapTime = Time.realtimeSinceStartup;
             SearchDrops();
             WatchAreas(player);
+            SearchBosses();
             Add(sb, "server", Bit(Provider.isServer));
             if (left != "") Add(sb, "left", left);
+            if (back != "") Add(sb, "back", back);
             Add(sb, "level", Level.info.path);
             Add(sb, "night", Bit(LightingManager.isNighttime));
             Add(sb, "chart", Bit(hasChart));
@@ -383,6 +420,7 @@ namespace UnturnedOverlayLink
             {
                 AddMarkers(sb, player);
                 AddAreas(sb);
+                foreach (string boss in bosses) Add(sb, "boss", boss);
             }
             if (hasGps) sb.Append(Places());
             return sb.ToString();
