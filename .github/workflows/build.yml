@@ -9,9 +9,32 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Build, run and take screenshots
+      - name: Build
+        shell: pwsh
+        run: |
+          ./test/build.ps1 -Out UnturnedOverlay.exe
+      - name: Run and take screenshots
         shell: pwsh
         run: ./test/run.ps1
+      - name: Fail if a check failed
+        shell: pwsh
+        run: if ((Test-Path failed.txt) -or -not (Test-Path result.txt)) { exit 1 }
+      - name: Publish a release when the version is new
+        shell: pwsh
+        run: |
+          $v = [regex]::Match([IO.File]::ReadAllText("$pwd\Overlay.cs"), 'const int Version = (\d+);').Groups[1].Value
+          gh release view "v$v" *> $null
+          if ($LASTEXITCODE -eq 0) { "v$v is already published; the exe is not replaced"; exit 0 }
+          $hash = (Get-FileHash UnturnedOverlay.exe -Algorithm SHA256).Hash
+          (Get-Content changes.txt -Raw -Encoding utf8) + "`nSHA-256: $hash`n" | Set-Content notes.txt -Encoding utf8
+          gh release create "v$v" UnturnedOverlay.exe --target $env:GITHUB_SHA --title "v$v" --notes-file notes.txt
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "published v$v $hash" | Add-Content result.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Check that an older version finds the release
+        shell: pwsh
+        run: ./test/online.ps1
       - name: Save result to the ci-result branch
         if: always()
         shell: pwsh
@@ -27,6 +50,3 @@ jobs:
           git push -qf "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY" ci-result
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Fail if a check failed
-        shell: pwsh
-        run: if ((Test-Path failed.txt) -or -not (Test-Path result.txt)) { exit 1 }

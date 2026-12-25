@@ -35,7 +35,7 @@ namespace UnturnedOverlayLink
 
     public class Sender : MonoBehaviour
     {
-        const int Version = 12;
+        const int Version = 13;
         const int Port = 47123;
         UdpClient udp;
         IPEndPoint target;

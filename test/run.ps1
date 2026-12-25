@@ -2,7 +2,8 @@
 $ErrorActionPreference = "Continue"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 $app = "$([Environment]::GetFolderPath('MyDocuments'))\UnturnedOverlay"
-$exe = "$app\UnturnedOverlay.exe"
+$exe = "$pwd\UnturnedOverlay.exe"
+mkdir $app, work -Force | Out-Null
 $result = "$pwd\result.txt"
 function Say($t) { $t | Tee-Object -FilePath $result -Append }
 function Shot($name) {
@@ -25,12 +26,10 @@ function Press($text) {
 }
 "commit $env:GITHUB_SHA" | Set-Content $result
 
-# 1. build.bat で作って配置
-Expand-Archive UnturnedOverlay.zip work -Force
-$p = Start-Process cmd -ArgumentList '/c chcp 932 >nul & call work\UnturnedOverlay\build.bat <NUL >bat-output.txt 2>&1' -PassThru
-if (-not $p.WaitForExit(90000)) { Say "NG: build.bat did not finish"; $bad = $true }
-Say ([IO.File]::ReadAllText("$pwd\work\UnturnedOverlay\build-log.txt"))
-Alive "after build.bat"
+# 1. 初回起動
+Start-Process $exe
+Start-Sleep 4
+Alive "first run"
 Shot "1-first-run"
 Stop-Process -Name UnturnedOverlay -Force -ErrorAction SilentlyContinue
 Start-Sleep 1
@@ -53,7 +52,7 @@ Alive "tray"
 $udp = New-Object Net.Sockets.UdpClient
 function Send($extra) {
   $now = [DateTime]::UtcNow.Ticks
-  $t = "UOL1`nversion=12`nmenu=0`ndark=1`nbg=E6E6E6`nfont=E6E6E6`nexclusive=0`nplay=1`nlevel=$level`nnight=0`nchart=1`ngps=1`npos=1`nx=0.5`ny=0.5`nyaw=45`ndespawn=600`n" +
+  $t = "UOL1`nversion=13`nmenu=0`ndark=1`nbg=E6E6E6`nfont=E6E6E6`nexclusive=0`nplay=1`nlevel=$level`nnight=0`nchart=1`ngps=1`npos=1`nx=0.5`ny=0.5`nyaw=45`ndespawn=600`n" +
     "place=0.45,0.42,Test Town`nplace=0.6,0.55,Airport`nmarker=0.55,0.45,40C0FF,1,Me`n$extra"
   $d = [Text.Encoding]::UTF8.GetBytes($t)
   for ($i = 0; $i -lt 15; $i++) { [void]$udp.Send($d, $d.Length, "127.0.0.1", 47123); Start-Sleep -Milliseconds 100 }
@@ -71,27 +70,16 @@ Shot "3-settings"
 foreach ($t in "表示", "タイマー", "マップ・連携", "シングルプレイ", "ショートカット") { Press $t; Shot ("3-settings-" + (++$script:n)) }
 Alive "settings"
 
-# 4. アップデート: 版番号だけ 99 にした ZIP をダウンロードフォルダーに置く
-$next = "$pwd\work\next\UnturnedOverlay"
-mkdir $next -Force | Out-Null
-Copy-Item work\UnturnedOverlay\* $next -Exclude build-log.txt
-foreach ($f in "Overlay.cs", "GameLink.cs") {
-  $s = [IO.File]::ReadAllText("$next\$f") -replace 'const int Version = \d+;', 'const int Version = 99;'
-  [IO.File]::WriteAllText("$next\$f", $s, (New-Object Text.UTF8Encoding $true))
-}
-mkdir "$env:USERPROFILE\Downloads" -Force | Out-Null
-Compress-Archive $next "$env:USERPROFILE\Downloads\UnturnedOverlay.zip" -Force
-$old = (Get-Item $exe).LastWriteTimeUtc
-Stop-Process -Name UnturnedOverlay -Force
-Start-Sleep 1
-Start-Process $exe "/tray"
-Start-Sleep 20
-Shot "4-update"
-Press "更新する"
-Start-Sleep 25
-Shot "5-updated"
-Alive "after update"
-if ((Get-Item $exe).LastWriteTimeUtc -gt $old) { Say "ok: exe was replaced by the update" } else { Say "NG: exe was not replaced"; $bad = $true }
-Say (Get-Content "$app\config.xml" -Raw)
+# 4. 新しい版を開くと、動いている前の版から引き継ぐか
+Copy-Item "$app\config.xml" work\before.xml
+$s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const int Version = \d+;', 'const int Version = 99;'
+[IO.File]::WriteAllText("$pwd\work\Next.cs", $s, (New-Object Text.UTF8Encoding $true))
+./test/build.ps1 -Out work\UnturnedOverlayNext.exe -Source work\Next.cs
+Start-Process "$pwd\work\UnturnedOverlayNext.exe" "/tray"
+Start-Sleep 8
+Shot "4-takeover"
+if ((Get-Process UnturnedOverlayNext -ErrorAction SilentlyContinue) -and -not (Get-Process UnturnedOverlay -ErrorAction SilentlyContinue)) { Say "ok: new version took over" } else { Say "NG: takeover"; $bad = $true }
+if ((Get-Content "$app\config.xml" -Raw) -match "死亡地点") { Say "ok: pins kept" } else { Say "NG: pins lost"; $bad = $true }
+Stop-Process -Name UnturnedOverlayNext -Force -ErrorAction SilentlyContinue
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { Say $_.Message }
 if ($bad) { "NG" | Set-Content failed.txt }

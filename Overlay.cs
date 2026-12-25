@@ -1,7 +1,7 @@
 ﻿// Unturned 用オーバーレイ (タイマー + マップ)
 // 画面の手前にウィンドウを重ねるだけで、ゲームのメモリや通信には触れません。
 // 地図 / GPS との連動だけは、ゲーム公式のモジュール機能 (GameLink.cs) を使います。
-// Windows 標準の C# 5 コンパイラでビルドできます (build.bat)。
+// GitHub Actions で Windows 標準の C# 5 コンパイラを使ってビルドします (.github/workflows/build.yml)。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -17,6 +17,13 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using System.Xml.Serialization;
+
+[assembly: System.Reflection.AssemblyTitle("Unturned Overlay")]
+[assembly: System.Reflection.AssemblyProduct("Unturned Overlay")]
+[assembly: System.Reflection.AssemblyCompany("wakusandazo")]
+[assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("13.0.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -88,6 +95,7 @@ namespace UnturnedOverlay
         public int Volume = 60;
         public int SoundType = 0;
         public bool AutoUpdate = true;
+        public int LastVersion = 0;    // 最後に動いた版
         public bool ShowPlaces = true;
         public bool ShowMarkers = true;
         public bool DeathPin = true;
@@ -139,7 +147,12 @@ namespace UnturnedOverlay
 
         static string FilePath
         {
-            get { return Path.Combine(Application.StartupPath, "config.xml"); }
+            get
+            {
+                // exe をどこに置いても同じ設定を使う
+                return Path.Combine(Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "UnturnedOverlay"), "config.xml");
+            }
         }
 
         static Config CreateDefault()
@@ -183,6 +196,7 @@ namespace UnturnedOverlay
         {
             try
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 string tmp = FilePath + ".tmp";
                 XmlSerializer xs = new XmlSerializer(typeof(Config));
                 using (FileStream fs = File.Create(tmp))
@@ -543,137 +557,52 @@ namespace UnturnedOverlay
     }
 
     // ---------------- アップデート ----------------
-    // 新しい版の ZIP を見つけて知らせる。入れ替えは同梱の build.bat に任せ、このソフト自身は自分を書き換えない。
+    // GitHub の最新リリースを確認して知らせるだけ。ダウンロードはブラウザーで行い、
+    // このソフトがファイルを取ってきて実行したり、自分を書き換えたりはしない。
     class UpdateInfo
     {
         public int Version;
-        public string Zip = "";
+        public string Url = "";
         public string Changes = "";
     }
 
     static class SelfUpdate
     {
-        public const int Version = 12;
-        const string Feed = "https://raw.githubusercontent.com/wakusandazo/unturned-overlay/main/";
-        static readonly string[] Files = { "Overlay.cs", "GameLink.cs", "build.bat", "changes.txt" };
+        public const int Version = 13;
+        const string Latest = "https://api.github.com/repos/wakusandazo/unturned-overlay/releases/latest";
+        const string DownloadPrefix = "https://github.com/wakusandazo/unturned-overlay/releases/download/";
 
-        static string Downloads
-        {
-            get
-            {
-                string dir = Microsoft.Win32.Registry.GetValue(
-                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-                    "{374DE290-123F-4565-9164-39C4925E467B}", null) as string;
-                return !string.IsNullOrEmpty(dir) ? dir
-                    : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            }
-        }
-
-        static byte[] Get(string name)
-        {
-            // 古い .NET の初期設定では GitHub につながらないので、TLS 1.2 を指定する
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-            HttpWebRequest q = (HttpWebRequest)WebRequest.Create(Feed + name + "?t=" + DateTime.UtcNow.Ticks);
-            q.UserAgent = "UnturnedOverlay";
-            q.Timeout = 10000;
-            q.ReadWriteTimeout = 10000;
-            using (WebResponse a = q.GetResponse())
-            using (Stream s = a.GetResponseStream())
-            {
-                MemoryStream m = new MemoryStream();
-                byte[] buffer = new byte[16384];
-                int n;
-                while ((n = s.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    m.Write(buffer, 0, n);
-                    if (m.Length > 5000000) throw new InvalidDataException("too large");
-                }
-                return m.ToArray();
-            }
-        }
-
-        static string TextOf(byte[] data) { return Encoding.UTF8.GetString(data).TrimStart('\uFEFF').Trim(); }
-
-        // GitHub に今より新しい版があれば返す。reached = つながったか
-        public static UpdateInfo FindOnline(out bool reached)
+        // 今より新しい版があれば返す。reached = つながったか
+        public static UpdateInfo Find(out bool reached)
         {
             reached = false;
             try
             {
-                int version = int.Parse(TextOf(Get("version.txt")), CultureInfo.InvariantCulture);
+                // 古い .NET の初期設定では GitHub につながらないので、TLS 1.2 を指定する
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(Latest);
+                q.UserAgent = "UnturnedOverlay";
+                q.Accept = "application/vnd.github+json";
+                q.Timeout = 10000;
+                q.ReadWriteTimeout = 10000;
+                string text;
+                using (WebResponse a = q.GetResponse())
+                using (StreamReader r = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) text = r.ReadToEnd();
+                Dictionary<string, object> root = new System.Web.Script.Serialization.JavaScriptSerializer()
+                    .DeserializeObject(text) as Dictionary<string, object>;
+                UpdateInfo info = new UpdateInfo();
+                info.Version = int.Parse(((string)root["tag_name"]).TrimStart('v'), CultureInfo.InvariantCulture);
+                info.Changes = root["body"] as string ?? "";
+                foreach (object x in (object[])root["assets"])
+                {
+                    string url = (string)((Dictionary<string, object>)x)["browser_download_url"];
+                    if (url.StartsWith(DownloadPrefix, StringComparison.Ordinal) && url.EndsWith("/UnturnedOverlay.exe", StringComparison.Ordinal))
+                        info.Url = url;
+                }
                 reached = true;
-                if (version <= Version) return null;
-                UpdateInfo info = new UpdateInfo();
-                info.Version = version;
-                info.Changes = TextOf(Get("changes.txt"));
-                return info;   // ZIP は「更新する」を押してから取りに行く
+                return info.Version > Version && info.Url != "" ? info : null;
             }
             catch (Exception) { return null; }
-        }
-
-        // ダウンロードフォルダーの ZIP に今より新しい版があれば返す
-        public static UpdateInfo Find()
-        {
-            try
-            {
-                string best = null;
-                foreach (string f in Directory.GetFiles(Downloads, "UnturnedOverlay*.zip"))
-                    if (best == null || File.GetLastWriteTimeUtc(f) > File.GetLastWriteTimeUtc(best)) best = f;
-                if (best == null) return null;
-                Dictionary<string, byte[]> files = ReadZip(best);
-                if (files == null) return null;
-                Match m = Regex.Match(Encoding.UTF8.GetString(files["Overlay.cs"]), @"const int Version = (\d+);");
-                if (!m.Success) return null;
-                UpdateInfo info = new UpdateInfo();
-                info.Version = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-                info.Zip = best;
-                info.Changes = Encoding.UTF8.GetString(files["changes.txt"]).TrimStart('\uFEFF');
-                return info.Version > Version ? info : null;
-            }
-            catch (Exception) { return null; }
-        }
-
-        static Dictionary<string, byte[]> ReadZip(string zip)
-        {
-            Dictionary<string, byte[]> result = new Dictionary<string, byte[]>();
-            using (System.IO.Compression.ZipArchive a = System.IO.Compression.ZipFile.OpenRead(zip))
-            {
-                foreach (System.IO.Compression.ZipArchiveEntry e in a.Entries)
-                {
-                    if (Array.IndexOf(Files, e.Name) < 0 || e.Length > 5000000 || result.ContainsKey(e.Name)) continue;
-                    using (Stream s = e.Open())
-                    {
-                        MemoryStream m = new MemoryStream();
-                        s.CopyTo(m);
-                        result[e.Name] = m.ToArray();
-                    }
-                }
-            }
-            return result.Count == Files.Length ? result : null;
-        }
-
-        // ZIP を展開して、中の build.bat を起動する。成功したら null
-        public static string Start(UpdateInfo info)
-        {
-            try
-            {
-                string dir = Path.Combine(Path.GetTempPath(), "UnturnedOverlay_v" + info.Version);
-                Directory.CreateDirectory(dir);
-                if (info.Zip == "")
-                {
-                    info.Zip = Path.Combine(dir, "UnturnedOverlay.zip");
-                    File.WriteAllBytes(info.Zip, Get("UnturnedOverlay.zip"));
-                }
-                Dictionary<string, byte[]> files = ReadZip(info.Zip);
-                if (files == null) return "ZIP の中身が足りません。";
-                foreach (string f in Files) File.WriteAllBytes(Path.Combine(dir, f), files[f]);
-                ProcessStartInfo p = new ProcessStartInfo(Path.Combine(dir, "build.bat"));
-                p.WorkingDirectory = dir;
-                p.UseShellExecute = true;
-                Process.Start(p);
-                return null;
-            }
-            catch (Exception ex) { return ex.Message; }
         }
     }
 
@@ -2306,7 +2235,7 @@ namespace UnturnedOverlay
             AddWide(title);
             Label body = new Label();
             body.Text = "v" + SelfUpdate.Version + "  →  v" + info.Version + "\n\n" + info.Changes.Trim()
-                + "\n\n入手先: " + (info.Zip == "" ? "GitHub (wakusandazo/unturned-overlay)" : info.Zip);
+                + "\n\n「更新する」を押すとブラウザーでダウンロードが始まります。\n終わったら、そのファイルを開いてください。設定とピンはそのまま使えます。";
             body.AutoSize = true;
             body.MaximumSize = new Size(460, 0);
             AddWide(body);
@@ -2844,7 +2773,7 @@ namespace UnturnedOverlay
         readonly HotkeyWindow hotkeys = new HotkeyWindow();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Timer clock = new Timer();
-        readonly System.Threading.EventWaitHandle openSignal;
+        readonly System.Threading.EventWaitHandle openSignal, quitSignal;
         readonly GameLink link = new GameLink();
         readonly Timer linkClock = new Timer();
         readonly Native.WinEventProc foregroundProc;   // 解放されないように持っておく
@@ -2867,11 +2796,14 @@ namespace UnturnedOverlay
         string spStamp = "", keyWarning = "";
         IntPtr previousWindow = IntPtr.Zero;
 
-        public App(bool quiet, bool updated, System.Threading.EventWaitHandle openSignal)
+        public App(bool quiet, Config config, System.Threading.EventWaitHandle openSignal, System.Threading.EventWaitHandle quitSignal)
         {
             this.openSignal = openSignal;
+            this.quitSignal = quitSignal;
             using (Process me = Process.GetCurrentProcess()) ownPid = (uint)me.Id;
-            Cfg = Config.Load();
+            Cfg = config;
+            bool updated = Cfg.LastVersion > 0 && Cfg.LastVersion < SelfUpdate.Version;
+            Cfg.LastVersion = SelfUpdate.Version;
             if (!Cfg.SpInitialized)
             {
                 Cfg.SpInitialized = true;
@@ -3199,10 +3131,10 @@ namespace UnturnedOverlay
                 System.Threading.ThreadPool.QueueUserWorkItem(delegate
                 {
                     bool reached;
-                    onlineUpdate = SelfUpdate.FindOnline(out reached);
+                    onlineUpdate = SelfUpdate.Find(out reached);
                 });
             }
-            UpdateInfo info = onlineUpdate != null ? onlineUpdate : SelfUpdate.Find();
+            UpdateInfo info = onlineUpdate;
             if (info == null) return;
             updateShown = true;   // 「あとで」を選んだら、次に起動するまで聞かない
             OfferUpdate(info, settings);
@@ -3212,10 +3144,8 @@ namespace UnturnedOverlay
         {
             using (UpdateDialog d = new UpdateDialog(info))
                 if (ShowModal(d, owner) != DialogResult.OK) return;
-            Save();
-            string error = SelfUpdate.Start(info);
-            if (error != null) { ShowError("アップデートを始められませんでした。\n\n" + error, owner); return; }
-            Quit();
+            try { Process.Start(info.Url); }
+            catch (Exception ex) { ShowError("ブラウザーを開けませんでした。\n\n" + ex.Message, owner); }
         }
 
         public void CheckUpdateNow(Form owner)
@@ -3223,8 +3153,7 @@ namespace UnturnedOverlay
             if (GameIsRunning()) { ShowMessage("Unturned を終了してから、もう一度押してください。", owner); return; }
             bool reached;
             Cursor.Current = Cursors.WaitCursor;
-            UpdateInfo info = SelfUpdate.FindOnline(out reached);
-            if (info == null) info = SelfUpdate.Find();
+            UpdateInfo info = SelfUpdate.Find(out reached);
             Cursor.Current = Cursors.Default;
             if (info == null && !reached) ShowMessage("GitHub の更新情報を取得できませんでした。\n今の版: v" + SelfUpdate.Version, owner);
             else if (info == null) ShowMessage("今の版 (v" + SelfUpdate.Version + ") が最新です。", owner);
@@ -3581,6 +3510,7 @@ namespace UnturnedOverlay
         void OnTick(object sender, EventArgs e)
         {
             ticks++;
+            if (quitSignal.WaitOne(0)) { modal = false; Quit(); return; }   // 新しい版が起動したとき
             if (openSignal.WaitOne(0)) OpenSettings();   // exe をもう一度開いたとき
             UpdateFocus();
 
@@ -3648,7 +3578,7 @@ namespace UnturnedOverlay
             if (Cfg.Save() || saveWarned) return;
             saveWarned = true;
             tray.ShowBalloonTip(8000, "設定を保存できません",
-                "ドキュメントなど、書き込みできるフォルダーに移してください。", ToolTipIcon.Warning);
+                "ドキュメントの UnturnedOverlay フォルダーに書き込めません。", ToolTipIcon.Warning);
         }
 
         public void Quit()
@@ -3671,28 +3601,38 @@ namespace UnturnedOverlay
         [STAThread]
         static void Main(string[] args)
         {
-            bool updated = args.Length > 0 && args[0] == "/updated";
-            bool quiet = updated || (args.Length > 0 && args[0] == "/tray");
+            bool quiet = args.Length > 0 && args[0] == "/tray";
+            Config config = Config.Load();
             bool first;
-            using (System.Threading.EventWaitHandle signal = new System.Threading.EventWaitHandle(
+            using (System.Threading.EventWaitHandle open = new System.Threading.EventWaitHandle(
                 false, System.Threading.EventResetMode.AutoReset, "UnturnedOverlay_OpenSettings"))
+            using (System.Threading.EventWaitHandle quit = new System.Threading.EventWaitHandle(
+                false, System.Threading.EventResetMode.AutoReset, "UnturnedOverlay_Quit"))
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "UnturnedOverlay_SingleInstance", out first))
             {
-                if (!first && updated)
+                if (!first && config.LastVersion < SelfUpdate.Version)
                 {
-                    // 更新直後は、前の版が終わるのを待つ
-                    try { first = mutex.WaitOne(15000); }
+                    // 前の版が動いていたら、終わってもらってから引き継ぐ
+                    quit.Set();
+                    try { first = mutex.WaitOne(8000); }
                     catch (System.Threading.AbandonedMutexException) { first = true; }
+                    if (!first)
+                    {
+                        MessageBox.Show("前の版が動いています。画面右下の通知領域のアイコンを右クリックして終了してから、もう一度開いてください。", "Unturned Overlay");
+                        return;
+                    }
+                    config = Config.Load();   // 前の版が終わるときに保存した内容
                 }
                 if (!first)
                 {
-                    signal.Set();   // 起動済みなら、そちらの設定画面を開く
+                    open.Set();   // 起動済みなら、そちらの設定画面を開く
                     return;
                 }
+                quit.Reset();
                 Native.SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new App(quiet, updated, signal));
+                Application.Run(new App(quiet, config, open, quit));
                 mutex.ReleaseMutex();
             }
         }
