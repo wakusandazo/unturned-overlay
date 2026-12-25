@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("13.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("14.0.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -557,20 +557,90 @@ namespace UnturnedOverlay
     }
 
     // ---------------- アップデート ----------------
-    // GitHub の最新リリースを確認して知らせるだけ。ダウンロードはブラウザーで行い、
-    // このソフトがファイルを取ってきて実行したり、自分を書き換えたりはしない。
+    // GitHub の最新リリースを確認し、「更新する」が押されたら新しい exe を取ってきて起動する。
+    // GitHub が示す SHA-256 と一致しなければ使わない。新しい版が動き出すまで、今の版は終わらない。
     class UpdateInfo
     {
         public int Version;
-        public string Url = "";
+        public string Url = "", Sha256 = "";
         public string Changes = "";
     }
 
     static class SelfUpdate
     {
-        public const int Version = 13;
+        public const int Version = 14;
         const string Latest = "https://api.github.com/repos/wakusandazo/unturned-overlay/releases/latest";
         const string DownloadPrefix = "https://github.com/wakusandazo/unturned-overlay/releases/download/";
+
+        public static string Home
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "UnturnedOverlay"); }
+        }
+
+        // いつも使う exe の場所 (自動起動もここを指す)
+        public static string HomeExe { get { return Path.Combine(Home, "UnturnedOverlay.exe"); } }
+
+        static HttpWebRequest Request(string url)
+        {
+            // 古い .NET の初期設定では GitHub につながらないので、TLS 1.2 を指定する
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+            HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
+            q.UserAgent = "UnturnedOverlay";
+            q.Timeout = 15000;
+            q.ReadWriteTimeout = 15000;
+            return q;
+        }
+
+        // 新しい版を取ってきて起動する。成功したら null
+        public static string Start(UpdateInfo info)
+        {
+            try
+            {
+                MemoryStream m = new MemoryStream();
+                using (WebResponse a = Request(info.Url).GetResponse())
+                using (Stream s = a.GetResponseStream())
+                {
+                    byte[] buffer = new byte[16384];
+                    int n;
+                    while ((n = s.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        m.Write(buffer, 0, n);
+                        if (m.Length > 20000000) return "ファイルが大きすぎます。";
+                    }
+                }
+                byte[] data = m.ToArray();
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    string got = BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "");
+                    if (!string.Equals(got, info.Sha256, StringComparison.OrdinalIgnoreCase))
+                        return "ダウンロードしたファイルが GitHub の記録と一致しませんでした。";
+                }
+                Directory.CreateDirectory(Home);
+                string exe = Path.Combine(Home, "UnturnedOverlay-v" + info.Version + ".exe");
+                File.WriteAllBytes(exe, data);
+                Process.Start(exe, "/tray");
+                return null;
+            }
+            catch (Exception ex) { return ex.Message; }
+        }
+
+        // 自分をいつもの場所に置く。前の版の終了を待つことがあるので、できるまで何度か呼ばれる
+        public static bool Settle()
+        {
+            string me = Application.ExecutablePath;
+            try
+            {
+                if (!string.Equals(me, HomeExe, StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(Home);
+                    File.Copy(me, HomeExe, true);
+                }
+                foreach (string f in Directory.GetFiles(Home, "UnturnedOverlay-v*.exe"))
+                    if (!string.Equals(f, me, StringComparison.OrdinalIgnoreCase)) File.Delete(f);
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
 
         // 今より新しい版があれば返す。reached = つながったか
         public static UpdateInfo Find(out bool reached)
@@ -578,13 +648,8 @@ namespace UnturnedOverlay
             reached = false;
             try
             {
-                // 古い .NET の初期設定では GitHub につながらないので、TLS 1.2 を指定する
-                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
-                HttpWebRequest q = (HttpWebRequest)WebRequest.Create(Latest);
-                q.UserAgent = "UnturnedOverlay";
+                HttpWebRequest q = Request(Latest);
                 q.Accept = "application/vnd.github+json";
-                q.Timeout = 10000;
-                q.ReadWriteTimeout = 10000;
                 string text;
                 using (WebResponse a = q.GetResponse())
                 using (StreamReader r = new StreamReader(a.GetResponseStream(), Encoding.UTF8)) text = r.ReadToEnd();
@@ -595,9 +660,15 @@ namespace UnturnedOverlay
                 info.Changes = root["body"] as string ?? "";
                 foreach (object x in (object[])root["assets"])
                 {
-                    string url = (string)((Dictionary<string, object>)x)["browser_download_url"];
+                    Dictionary<string, object> asset = (Dictionary<string, object>)x;
+                    string url = (string)asset["browser_download_url"];
+                    string digest = asset.ContainsKey("digest") ? asset["digest"] as string : null;
+                    if (digest == null || !digest.StartsWith("sha256:")) continue;
                     if (url.StartsWith(DownloadPrefix, StringComparison.Ordinal) && url.EndsWith("/UnturnedOverlay.exe", StringComparison.Ordinal))
+                    {
                         info.Url = url;
+                        info.Sha256 = digest.Substring(7);
+                    }
                 }
                 reached = true;
                 return info.Version > Version && info.Url != "" ? info : null;
@@ -712,7 +783,10 @@ namespace UnturnedOverlay
     // 連携モジュールを作って Unturned\Modules に入れる / 外す
     static class LinkInstaller
     {
+        public const int LinkVersion = 14;     // GameLink.cs を変えたときだけ上げる
+        const int LoaderVersion = 1;           // GameLinkLoader.cs を変えたときだけ上げる
         const string ModuleName = "UnturnedOverlayLink";
+        const string LoaderName = "UnturnedOverlayLoader";
 
         static string Folder
         {
@@ -723,30 +797,43 @@ namespace UnturnedOverlay
             }
         }
 
+        static string ModuleFile(string folder) { return Path.Combine(folder, ModuleName + ".module"); }
+        static string PayloadList(string folder) { return Path.Combine(folder, "payload.txt"); }
+        static string LoaderMark { get { return "\"1.1.0." + LoaderVersion + "\""; } }
+        static string PayloadPrefix { get { return ModuleName + "_" + LinkVersion + "_"; } }
+
         public static bool Installed
         {
             get
             {
                 string f = Folder;
-                return f != null && File.Exists(Path.Combine(f, ModuleName + ".dll"));
+                return f != null && File.Exists(ModuleFile(f));
             }
         }
 
-        // 入っているモジュールが、このオーバーレイと同じ版か
+        static bool LoaderReady(string folder)
+        {
+            return File.Exists(ModuleFile(folder)) && File.ReadAllText(ModuleFile(folder)).Contains(LoaderMark)
+                && File.Exists(Path.Combine(folder, LoaderName + ".dll"));
+        }
+
+        static bool PayloadReady(string folder)
+        {
+            if (!File.Exists(PayloadList(folder))) return false;
+            string name = File.ReadAllText(PayloadList(folder)).Trim();
+            return name.StartsWith(PayloadPrefix) && File.Exists(Path.Combine(folder, name));
+        }
+
         public static bool UpToDate
         {
             get
             {
-                try
-                {
-                    return File.ReadAllText(Path.Combine(Folder, ModuleName + ".module"))
-                        .Contains("\"1.0.0." + SelfUpdate.Version + "\"");
-                }
+                try { return LoaderReady(Folder) && PayloadReady(Folder); }
                 catch (Exception) { return false; }
             }
         }
 
-        // 成功したら null、失敗したら理由を返す
+        // 成功したら null、失敗したら理由を返す。ゲームが起動中でも使える
         public static string Install()
         {
             string temp = null;
@@ -755,44 +842,33 @@ namespace UnturnedOverlay
                 string folder = Folder;
                 string managed = SteamFolder.Find(@"Unturned\Unturned_Data\Managed");
                 if (folder == null || managed == null) return "Unturned のフォルダーが見つかりません。";
-                string csc = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "csc.exe");
-                if (!File.Exists(csc)) return "Windows のコンパイラ (csc.exe) が見つかりません。";
-
                 temp = Path.Combine(Path.GetTempPath(), "UnturnedOverlay_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(temp);
-                string source = Path.Combine(temp, "GameLink.cs");
-                using (Stream input = typeof(LinkInstaller).Assembly.GetManifestResourceStream("GameLink.cs"))
-                using (FileStream output = File.Create(source)) input.CopyTo(output);
-
-                string dll = Path.Combine(temp, ModuleName + ".dll");
-                StringBuilder args = new StringBuilder();
-                args.AppendLine("/nologo /utf8output /nostdlib+ /target:library /optimize+ /codepage:65001");
-                args.AppendLine("/out:\"" + dll + "\"");
-                // ゲームの部品どうしが参照し合っているので、同じフォルダーの DLL をすべて渡す
-                foreach (string file in Directory.GetFiles(managed, "*.dll"))
-                    args.AppendLine("/r:\"" + file + "\"");
-                args.AppendLine("\"" + source + "\"");
-                string rsp = Path.Combine(temp, "args.rsp");
-                File.WriteAllText(rsp, args.ToString(), Encoding.UTF8);
-
-                ProcessStartInfo info = new ProcessStartInfo(csc, "/noconfig @\"" + rsp + "\"");
-                info.UseShellExecute = false;
-                info.CreateNoWindow = true;
-                info.RedirectStandardOutput = true;
-                info.StandardOutputEncoding = Encoding.UTF8;
-                using (Process p = Process.Start(info))
-                {
-                    string log = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit();
-                    if (p.ExitCode != 0 || !File.Exists(dll))
-                        return "連携モジュールを作れませんでした。\n\n" + (log.Length > 1200 ? log.Substring(0, 1200) : log);
-                }
+                bool loader = !LoaderReady(folder), payload = !PayloadReady(folder);
+                // 同じ名前の部品は読み直してもらえないので、毎回違う名前にする
+                string payloadName = PayloadPrefix + DateTime.UtcNow.Ticks;
+                string error = null;
+                if (loader) error = Compile(temp, managed, "GameLinkLoader.cs", LoaderName);
+                if (error == null && payload) error = Compile(temp, managed, "GameLink.cs", payloadName);
+                if (error != null) return error;
 
                 Directory.CreateDirectory(folder);
-                File.Copy(dll, Path.Combine(folder, ModuleName + ".dll"), true);
-                File.WriteAllText(Path.Combine(folder, ModuleName + ".module"),
-                    "{\r\n  \"IsEnabled\": true,\r\n  \"Name\": \"" + ModuleName + "\",\r\n  \"Version\": \"1.0.0." + SelfUpdate.Version + "\",\r\n"
-                    + "  \"Dependencies\": [],\r\n  \"Assemblies\": [ { \"Path\": \"/" + ModuleName + ".dll\", \"Role\": \"Client\" } ]\r\n}\r\n");
+                if (payload)
+                {
+                    File.Copy(Path.Combine(temp, payloadName + ".dll"), Path.Combine(folder, payloadName + ".bytes"), true);
+                    File.WriteAllText(PayloadList(folder), payloadName + ".bytes");   // 最後に書く (読み込み役への合図)
+                    foreach (string old in Directory.GetFiles(folder, ModuleName + "_*.bytes"))
+                        if (Path.GetFileName(old) != payloadName + ".bytes") TryDelete(old);
+                }
+                if (loader)
+                {
+                    File.Copy(Path.Combine(temp, LoaderName + ".dll"), Path.Combine(folder, LoaderName + ".dll"), true);
+                    File.WriteAllText(ModuleFile(folder),
+                        "{\r\n  \"IsEnabled\": true,\r\n  \"Name\": \"" + ModuleName + "\",\r\n  \"Version\": " + LoaderMark + ",\r\n"
+                        + "  \"Dependencies\": [],\r\n  \"Assemblies\": [ { \"Path\": \"/" + LoaderName
+                        + ".dll\", \"Role\": \"Client\", \"Load_As_Byte_Array\": true } ]\r\n}\r\n");
+                }
+                TryDelete(Path.Combine(folder, ModuleName + ".dll"));   // v13 までの形
                 return null;
             }
             catch (Exception ex) { return "連携モジュールを入れられませんでした。\n" + ex.Message; }
@@ -803,14 +879,55 @@ namespace UnturnedOverlay
             }
         }
 
+        static void TryDelete(string file)
+        {
+            try { File.Delete(file); }
+            catch (Exception) { }   // 起動中のゲームが使っているときは、次の機会に消す
+        }
+
+        static string Compile(string temp, string managed, string sourceName, string name)
+        {
+            string csc = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "csc.exe");
+            if (!File.Exists(csc)) return "Windows のコンパイラ (csc.exe) が見つかりません。";
+            string source = Path.Combine(temp, sourceName);
+            using (Stream input = typeof(LinkInstaller).Assembly.GetManifestResourceStream(sourceName))
+            using (FileStream output = File.Create(source)) input.CopyTo(output);
+
+            string dll = Path.Combine(temp, name + ".dll");
+            StringBuilder args = new StringBuilder();
+            args.AppendLine("/nologo /utf8output /nostdlib+ /target:library /optimize+ /codepage:65001");
+            args.AppendLine("/out:\"" + dll + "\"");
+            // ゲームの部品どうしが参照し合っているので、同じフォルダーの DLL をすべて渡す
+            foreach (string file in Directory.GetFiles(managed, "*.dll"))
+                args.AppendLine("/r:\"" + file + "\"");
+            args.AppendLine("\"" + source + "\"");
+            string rsp = Path.Combine(temp, name + ".rsp");
+            File.WriteAllText(rsp, args.ToString(), Encoding.UTF8);
+
+            ProcessStartInfo info = new ProcessStartInfo(csc, "/noconfig @\"" + rsp + "\"");
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardOutput = true;
+            info.StandardOutputEncoding = Encoding.UTF8;
+            using (Process p = Process.Start(info))
+            {
+                string log = p.StandardOutput.ReadToEnd();
+                p.WaitForExit();
+                if (p.ExitCode == 0 && File.Exists(dll)) return null;
+                return "連携モジュールを作れませんでした。\n\n" + (log.Length > 1200 ? log.Substring(0, 1200) : log);
+            }
+        }
+
+        // 起動中なら、読み込み役が合図のファイルが消えたことに気づいて止まる
         public static string Uninstall()
         {
             try
             {
                 string folder = Folder;
                 if (folder == null || !Directory.Exists(folder)) return null;
-                File.Delete(Path.Combine(folder, ModuleName + ".module"));
-                File.Delete(Path.Combine(folder, ModuleName + ".dll"));
+                File.Delete(ModuleFile(folder));
+                File.Delete(PayloadList(folder));
+                foreach (string f in Directory.GetFiles(folder, "UnturnedOverlay*")) TryDelete(f);
                 if (Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder);
                 return null;
             }
@@ -892,7 +1009,14 @@ namespace UnturnedOverlay
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string ValueName = "UnturnedOverlay";
 
-        static string Command { get { return "\"" + Application.ExecutablePath + "\" /tray"; } }
+        static string Command
+        {
+            get
+            {
+                string exe = File.Exists(SelfUpdate.HomeExe) ? SelfUpdate.HomeExe : Application.ExecutablePath;
+                return "\"" + exe + "\" /tray";
+            }
+        }
 
         public static bool Enabled
         {
@@ -2235,7 +2359,7 @@ namespace UnturnedOverlay
             AddWide(title);
             Label body = new Label();
             body.Text = "v" + SelfUpdate.Version + "  →  v" + info.Version + "\n\n" + info.Changes.Trim()
-                + "\n\n「更新する」を押すとブラウザーでダウンロードが始まります。\n終わったら、そのファイルを開いてください。設定とピンはそのまま使えます。";
+                + "\n\n数秒で新しい版に切り替わります。Unturned は起動したままで大丈夫です。";
             body.AutoSize = true;
             body.MaximumSize = new Size(460, 0);
             AddWide(body);
@@ -2388,7 +2512,6 @@ namespace UnturnedOverlay
             MinimumSize = new Size(Sz(560), Sz(420));
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
-            TopMost = true;
 
             content.Dock = DockStyle.Fill;
             Controls.Add(content);
@@ -2792,7 +2915,9 @@ namespace UnturnedOverlay
         int ticks, awayTicks;
         volatile UpdateInfo onlineUpdate;
         DateTime nextOnlineCheck = DateTime.MinValue;
-        bool linkSeen, wasPlaying, wasNight, moduleUpdateTried, updateShown;
+        bool linkSeen, wasPlaying, wasNight, moduleUpdateTried, updateShown, settled;
+        volatile string moduleProblem;
+        DateTime updateStarted = DateTime.MinValue;
         string spStamp = "", keyWarning = "";
         IntPtr previousWindow = IntPtr.Zero;
 
@@ -3113,15 +3238,30 @@ namespace UnturnedOverlay
         // ---- 自動更新 (ゲーム中と操作中は行わない) ----
         void CheckUpdates()
         {
-            if (modal || editing || GameIsRunning()) return;
+            if (modal || editing) return;
             if (!moduleUpdateTried && linkInstalled)
             {
                 moduleUpdateTried = true;
-                if (!LinkInstaller.UpToDate)
+                // ゲームが起動したままでもよい。作るのに数秒かかるので裏で行う
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
                 {
-                    string problem = LinkInstaller.Install();
-                    if (problem != null) { ShowError(problem, null); return; }
-                }
+                    if (!LinkInstaller.UpToDate) moduleProblem = LinkInstaller.Install();
+                });
+            }
+            if (focus == Focus.Game) return;   // 遊んでいる最中には画面を出さない
+            if (moduleProblem != null)
+            {
+                string problem = moduleProblem;
+                moduleProblem = null;
+                ShowError(problem, settings);
+                return;
+            }
+            if (updateStarted != DateTime.MinValue && DateTime.UtcNow > updateStarted.AddSeconds(25))
+            {
+                // 新しい版が動き出せば、この版は終わっているはず
+                updateStarted = DateTime.MinValue;
+                ShowError("新しい版が起動しませんでした。ウイルス対策ソフトに止められた可能性があります。\n今の版はそのまま使えます。", settings);
+                return;
             }
             if (!Cfg.AutoUpdate || updateShown) return;
             if (DateTime.UtcNow >= nextOnlineCheck)
@@ -3144,13 +3284,16 @@ namespace UnturnedOverlay
         {
             using (UpdateDialog d = new UpdateDialog(info))
                 if (ShowModal(d, owner) != DialogResult.OK) return;
-            try { Process.Start(info.Url); }
-            catch (Exception ex) { ShowError("ブラウザーを開けませんでした。\n\n" + ex.Message, owner); }
+            Save();
+            Cursor.Current = Cursors.WaitCursor;
+            string error = SelfUpdate.Start(info);
+            Cursor.Current = Cursors.Default;
+            if (error != null) ShowError("アップデートできませんでした。今の版はそのまま使えます。\n\n" + error, owner);
+            else updateStarted = DateTime.UtcNow;   // 新しい版が動き出すと、終了の合図が来る
         }
 
         public void CheckUpdateNow(Form owner)
         {
-            if (GameIsRunning()) { ShowMessage("Unturned を終了してから、もう一度押してください。", owner); return; }
             bool reached;
             Cursor.Current = Cursors.WaitCursor;
             UpdateInfo info = SelfUpdate.Find(out reached);
@@ -3200,7 +3343,8 @@ namespace UnturnedOverlay
                 if (!link.Ready) return "状態: ほかのソフトが通信口を使用中のため、連携できません。";
                 if (link.Alive)
                 {
-                    if (link.Version < SelfUpdate.Version) return "状態: 接続中ですが、連携モジュールが古い版です。Unturned を終了すると自動で新しくなります。";
+                    if (link.Version < 14) return "状態: 接続中 (古い版)。次に Unturned を起動すると新しくなり、それ以降は起動したまま更新できます。";
+                    if (link.Version < LinkInstaller.LinkVersion) return "状態: 接続中 (新しい版に切り替えています)";
                     if (!link.Playing) return "状態: 接続中 (ゲームに入ると地図を確認します)";
                     if (link.Gps) return "状態: 接続中 (GPS あり" + (link.HasPosition ? "" : "、この難易度では現在地は出ません") + ")";
                     return link.Chart ? "状態: 接続中 (地図あり)" : "状態: 接続中 (地図も GPS も持っていません)";
@@ -3219,19 +3363,18 @@ namespace UnturnedOverlay
 
         public void InstallLink(Form owner)
         {
-            if (GameIsRunning()) { ShowError("Unturned を終了してから、もう一度押してください。", owner); return; }
             string error;
             Cursor.Current = Cursors.WaitCursor;
             try { error = LinkInstaller.Install(); }
             finally { Cursor.Current = Cursors.Default; }
             linkInstalled = LinkInstaller.Installed;
             if (error != null) { ShowError(error, owner); return; }
-            ShowMessage("ゲーム連携を入れました。\n\nSteam で Unturned を BattlEye なしで起動すると、自動でつながります。", owner);
+            if (link.Alive && link.Version >= 14) ShowMessage("ゲーム連携を新しくしました。数秒で切り替わります。", owner);
+            else ShowMessage("ゲーム連携を入れました。\n\n次に Steam で Unturned を BattlEye なしで起動すると、自動でつながります。", owner);
         }
 
         public void UninstallLink(Form owner)
         {
-            if (GameIsRunning()) { ShowError("Unturned を終了してから、もう一度押してください。", owner); return; }
             string error = LinkInstaller.Uninstall();
             linkInstalled = LinkInstaller.Installed;
             if (error != null) ShowError(error, owner); else ShowMessage("ゲーム連携を外しました。", owner);
@@ -3569,6 +3712,11 @@ namespace UnturnedOverlay
             }
             if (settings != null) settings.UpdateStatus();
             if (ticks % 20 == 0) RemoveExpiredPins();
+            if (!settled && ticks % 8 == 4)
+            {
+                settled = SelfUpdate.Settle() || ticks > 200;
+                if (settled && AutoStart.Enabled) AutoStart.Set(true);   // 登録先を、いつもの場所に合わせる
+            }
             if (ticks % 20 == 10) CheckUpdates();   // 最後に呼ぶ (更新すると終了するため)
         }
 

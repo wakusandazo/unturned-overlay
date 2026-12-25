@@ -1,4 +1,5 @@
-﻿// Unturned 連携モジュール (ゲーム公式の「モジュール」機能で読み込まれる)
+﻿// Unturned 連携モジュールの中身 (GameLinkLoader.cs が読み込み、ゲームを起動したまま差し替えられる)
+// Version は、このファイルを変えたときだけ上げる (Overlay.cs の LinkVersion とそろえる)。
 // 地図の有無、自分の現在地と死亡地点、地名、マーカーなどを、このPC内のオーバーレイへ送ります。
 // ほかのプレイヤーについて送るのは、ゲーム内の地図にも出る「同じグループのマーカー」だけです。
 // ゲームの状態を変えるのは、オーバーレイから自分のマーカーを置く / 消すときだけです。
@@ -9,33 +10,14 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using SDG.Framework.Modules;
 using SDG.Unturned;
 using UnityEngine;
 
 namespace UnturnedOverlayLink
 {
-    public class Nexus : IModuleNexus
+    public class Sender
     {
-        GameObject host;
-
-        public void initialize()
-        {
-            host = new GameObject("UnturnedOverlayLink");
-            UnityEngine.Object.DontDestroyOnLoad(host);
-            host.AddComponent<Sender>();
-        }
-
-        public void shutdown()
-        {
-            if (host != null) UnityEngine.Object.Destroy(host);
-            host = null;
-        }
-    }
-
-    public class Sender : MonoBehaviour
-    {
-        const int Version = 13;
+        const int Version = 14;
         const int Port = 47123;
         UdpClient udp;
         IPEndPoint target;
@@ -48,19 +30,19 @@ namespace UnturnedOverlayLink
         readonly Dictionary<int, long> dropIds = new Dictionary<int, long>();
         readonly List<string> drops = new List<string>();
 
-        void Start()
+        public void Start()
         {
             udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
             target = new IPEndPoint(IPAddress.Loopback, Port);
         }
 
-        void OnDestroy()
+        public void Stop()
         {
             if (udp != null) udp.Close();
             udp = null;
         }
 
-        void Update()
+        public void Update()
         {
             if (udp == null) return;
             WatchDeath();

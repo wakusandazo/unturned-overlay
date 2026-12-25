@@ -26,6 +26,19 @@ function Press($text) {
 }
 "commit $env:GITHUB_SHA" | Set-Content $result
 
+# 0. 代役のゲームを用意する
+$steam = "$pwd\work\steam"
+$game = "$steam\steamapps\common\Unturned"
+$fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+mkdir "$game\Modules", "$game\Unturned_Data\Managed", work\fake -Force | Out-Null
+New-Item HKCU:\Software\Valve\Steam -Force | Out-Null
+Set-ItemProperty HKCU:\Software\Valve\Steam SteamPath $steam
+& "$fw\csc.exe" /nologo /target:library "/out:$game\Unturned_Data\Managed\Assembly-CSharp.dll" test\stubs.cs
+foreach ($n in "mscorlib", "System", "System.Core") { Copy-Item "$fw\$n.dll" "$game\Unturned_Data\Managed" }
+Copy-Item "$game\Unturned_Data\Managed\Assembly-CSharp.dll" work\fake
+& "$fw\csc.exe" /nologo "/out:work\fake\FakeGame.exe" "/r:$game\Unturned_Data\Managed\Assembly-CSharp.dll" test\fakegame.cs
+if (-not (Test-Path work\fake\FakeGame.exe)) { Say "NG: fake game build"; $bad = $true }
+
 # 1. 初回起動
 Start-Process $exe
 Start-Sleep 4
@@ -68,17 +81,37 @@ Start-Process $exe
 Start-Sleep 3
 Shot "3-settings"
 foreach ($t in "表示", "タイマー", "マップ・連携", "シングルプレイ", "ショートカット") { Press $t; Shot ("3-settings-" + (++$script:n)) }
+Press "マップ・連携"
+Press "ゲーム連携を入れる"
+Start-Sleep 8
+Shot "3-link-installed"
+Press "OK"
+Say ("module files: " + ((Get-ChildItem "$game\Modules\UnturnedOverlayLink" -ErrorAction SilentlyContinue | ForEach-Object Name) -join ", "))
+$fake = Start-Process "$pwd\work\fake\FakeGame.exe" -ArgumentList "`"$game`" `"$level`"" -WorkingDirectory "$pwd\work\fake" -RedirectStandardOutput "$pwd\work\fake\out.txt" -PassThru -WindowStyle Hidden
+Start-Sleep 6
+Shot "3-link-connected"
 Alive "settings"
 
 # 4. 新しい版を開くと、動いている前の版から引き継ぐか
 Copy-Item "$app\config.xml" work\before.xml
-$s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const int Version = \d+;', 'const int Version = 99;'
+$s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const int Version = \d+;', 'const int Version = 99;' -replace 'const int LinkVersion = \d+;', 'const int LinkVersion = 98;'
+$l = [IO.File]::ReadAllText("$pwd\GameLink.cs") -replace 'const int Version = \d+;', 'const int Version = 98;'
+[IO.File]::WriteAllText("$pwd\work\NextLink.cs", $l, (New-Object Text.UTF8Encoding $true))
 [IO.File]::WriteAllText("$pwd\work\Next.cs", $s, (New-Object Text.UTF8Encoding $true))
-./test/build.ps1 -Out work\UnturnedOverlayNext.exe -Source work\Next.cs
+./test/build.ps1 -Out work\UnturnedOverlayNext.exe -Source work\Next.cs -Link work\NextLink.cs
 Start-Process "$pwd\work\UnturnedOverlayNext.exe" "/tray"
-Start-Sleep 8
+Start-Sleep 25
 Shot "4-takeover"
 if ((Get-Process UnturnedOverlayNext -ErrorAction SilentlyContinue) -and -not (Get-Process UnturnedOverlay -ErrorAction SilentlyContinue)) { Say "ok: new version took over" } else { Say "NG: takeover"; $bad = $true }
+$log = Get-Content work\fake\game.log -ErrorAction SilentlyContinue
+Say ($log -join "`n")
+Say (Get-Content work\fake\out.txt -Raw)
+if (($log | Select-Object -Last 1) -match "_98_" -and @($log).Count -ge 2 -and -not $fake.HasExited) { Say "ok: module was swapped while the game kept running" } else { Say "NG: module swap"; $bad = $true }
+"x" | Set-Content work\fake\stop-game
+if ((Get-FileHash "$app\UnturnedOverlay.exe").Hash -eq (Get-FileHash work\UnturnedOverlayNext.exe).Hash) { Say "ok: placed in Documents" } else { Say "NG: not placed in Documents"; $bad = $true }
+$v = [regex]::Match([IO.File]::ReadAllText("$pwd\Overlay.cs"), 'const int LinkVersion = (\d+);').Groups[1].Value
+$w = [regex]::Match([IO.File]::ReadAllText("$pwd\GameLink.cs"), 'const int Version = (\d+);').Groups[1].Value
+if ($v -eq $w) { Say "ok: link versions match" } else { Say "NG: link versions differ"; $bad = $true }
 if ((Get-Content "$app\config.xml" -Raw) -match "死亡地点") { Say "ok: pins kept" } else { Say "NG: pins lost"; $bad = $true }
 Stop-Process -Name UnturnedOverlayNext -Force -ErrorAction SilentlyContinue
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { Say $_.Message }
