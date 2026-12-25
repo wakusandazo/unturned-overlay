@@ -7,7 +7,7 @@ for ($i = 0; $i -lt 20; $i++) {   # 公開した版が「最新」として返�
   Start-Sleep 10
 }
 $want = $r.assets[0].digest.Substring(7)
-Start-Sleep 60
+Start-Sleep 150
 $s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const int Version = \d+;', 'const int Version = 1;'
 [IO.File]::WriteAllText("$pwd\work\Old.cs", $s, (New-Object Text.UTF8Encoding $true))
 ./test/build.ps1 -Out work\UnturnedOverlayOld.exe -Source work\Old.cs
