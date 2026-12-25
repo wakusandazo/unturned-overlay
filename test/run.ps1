@@ -27,7 +27,8 @@ function Press($text) {
 
 # 1. build.bat で作って配置
 Expand-Archive UnturnedOverlay.zip work -Force
-cmd /c "chcp 932 >nul & call work\UnturnedOverlay\build.bat < NUL" | Out-Null
+$p = Start-Process cmd -ArgumentList '/c chcp 932 >nul & call work\UnturnedOverlay\build.bat <NUL >bat-output.txt 2>&1' -PassThru
+if (-not $p.WaitForExit(90000)) { Say "NG: build.bat did not finish"; $bad = $true }
 Say ([IO.File]::ReadAllText("$pwd\work\UnturnedOverlay\build-log.txt"))
 Alive "after build.bat"
 Shot "1-first-run"
