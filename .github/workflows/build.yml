@@ -9,31 +9,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Install with build.bat and check that it keeps running
-        shell: cmd
-        run: |
-          mkdir work
-          tar -xf UnturnedOverlay.zip -C work
-          chcp 932 >nul
-          call work\UnturnedOverlay\build.bat < NUL
-          exit /b 0
-      - name: Report
-        if: always()
+      - name: Build, run and take screenshots
         shell: pwsh
-        run: |
-          $r = "result.txt"
-          "commit $env:GITHUB_SHA" | Set-Content $r
-          $log = "work\UnturnedOverlay\build-log.txt"
-          if (Test-Path $log) { [Text.Encoding]::GetEncoding(932).GetString([IO.File]::ReadAllBytes($log)) | Add-Content $r } else { "no log" | Add-Content $r }
-          Get-Process UnturnedOverlay -ErrorAction SilentlyContinue | Format-List Id, MainWindowTitle, Responding, Path | Out-String | Add-Content $r
-          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime','Application Error'} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message } | Add-Content $r
-          Get-ChildItem "$([Environment]::GetFolderPath('MyDocuments'))\UnturnedOverlay" -ErrorAction SilentlyContinue | Format-Table Name, Length | Out-String | Add-Content $r
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [Windows.Forms.SystemInformation]::VirtualScreen
-          $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
-          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("$pwd\screen.png")
-          Get-Content $r
+        run: ./test/run.ps1
       - name: Save result to the ci-result branch
         if: always()
         shell: pwsh
@@ -49,6 +27,6 @@ jobs:
           git push -qf "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY" ci-result
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Fail if the app is not running
+      - name: Fail if a check failed
         shell: pwsh
-        run: if (-not (Get-Process UnturnedOverlay -ErrorAction SilentlyContinue)) { exit 1 }
+        run: if ((Test-Path failed.txt) -or -not (Test-Path result.txt)) { exit 1 }
