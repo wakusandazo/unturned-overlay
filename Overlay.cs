@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("15.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("16.0.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -601,7 +601,7 @@ namespace UnturnedOverlay
 
     static class SelfUpdate
     {
-        public const int Version = 15;
+        public const int Version = 16;
         const string Latest = "https://api.github.com/repos/wakusandazo/unturned-overlay/releases/latest";
         const string DownloadPrefix = "https://github.com/wakusandazo/unturned-overlay/releases/download/";
 
@@ -2119,10 +2119,12 @@ namespace UnturnedOverlay
                 }
                 string text = AreaText(a);
                 Size size = TextRenderer.MeasureText(text, smallFont);
-                if (size.Width > box.Width || size.Height > box.Height) continue;   // 入りきらないときは枠だけ
+                // 端にかかっているときは、見えている部分に書く。入りきらないときは枠だけ
+                Rectangle seen = Rectangle.Intersect(box, new Rectangle(2, Editing ? Px(32) : 2, ClientSize.Width - 4, ClientSize.Height - 4));
+                if (size.Width > seen.Width || size.Height > seen.Height) continue;
                 Theme.DrawText(g, text, smallFont,
-                    a.Zombie ? new Rectangle(box.X, box.Y, size.Width, size.Height)
-                             : new Rectangle(box.X, box.Bottom - size.Height, size.Width, size.Height), c,
+                    new Rectangle(seen.X + (seen.Width - size.Width) / 2,
+                        a.Zombie ? seen.Y + 1 : seen.Y + (seen.Height - size.Height) / 2, size.Width, size.Height), c,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             }
         }
