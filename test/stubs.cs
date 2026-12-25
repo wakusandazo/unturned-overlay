@@ -21,6 +21,7 @@ namespace UnityEngine
     }
     public struct Vector2 { public float x, y; public Vector2(float a, float b) { x = a; y = b; } }
     public struct Vector3 { public float x, y, z; public Vector3(float a, float b, float c) { x = a; y = b; z = c; } public static Vector3 zero { get { return new Vector3(); } } }
+    public struct Bounds { public Vector3 min { get; set; } public Vector3 max { get; set; } }
     public struct Quaternion { public Vector3 eulerAngles { get { return new Vector3(0, 45, 0); } } }
     public class Transform : Object
     {
@@ -76,13 +77,32 @@ namespace SDG.Unturned
     public class SteamPlayerID { public string nickName { get { return ""; } } public string characterName { get { return "Tester"; } } }
     public class SteamPlayer { public Transform model { get; set; } public Player player { get; set; } public SteamPlayerID playerID { get { return new SteamPlayerID(); } } public Color markerColor { get { return new Color(1, 0, 0); } } }
     public class GameplayConfigData { public bool Group_Map = true, Chart, Satellite; }
-    public class ItemsConfigData { public float Despawn_Dropped_Time = 600; }
+    public class ItemsConfigData { public float Despawn_Dropped_Time = 600, Respawn_Time = 30, Spawn_Chance = 0.35f; }
     public class ModeConfigData { public GameplayConfigData Gameplay = new GameplayConfigData(); public ItemsConfigData Items = new ItemsConfigData(); }
     public static class Provider
     {
         public static bool isConnected { get; set; } public static bool isServer { get { return true; } } public static bool isPvP;
         public static ModeConfigData modeConfigData { get; set; }
         public static List<SteamPlayer> clients { get; set; }
+    }
+    public class ItemData { }
+    public class ItemRegion { public List<ItemData> items = new List<ItemData>(); public float lastRespawn; }
+    public class ItemManager { static ItemRegion[,] r = Make(); static ItemRegion[,] Make() { ItemRegion[,] x = new ItemRegion[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) x[i, j] = new ItemRegion(); return x; } public static ItemRegion[,] regions { get { return r; } } }
+    public class ItemSpawnpoint { }
+    public class LevelItems { static List<ItemSpawnpoint>[,] s = Make(); static List<ItemSpawnpoint>[,] Make() { List<ItemSpawnpoint>[,] x = new List<ItemSpawnpoint>[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) { x[i, j] = new List<ItemSpawnpoint>(); for (int k = 0; k < 10; k++) x[i, j].Add(new ItemSpawnpoint()); } return x; } public static List<ItemSpawnpoint>[,] spawns { get { return s; } } }
+    public class ZombieSpawnpoint { }
+    public class LevelZombies { static List<ZombieSpawnpoint>[] z = { new List<ZombieSpawnpoint> { new ZombieSpawnpoint() } }; public static List<ZombieSpawnpoint>[] zombies { get { return z; } } }
+    public class LevelNavigation
+    {
+        static List<Bounds> b = new List<Bounds> { new Bounds { min = new Vector3(-200, 0, -250), max = new Vector3(150, 0, 60) } };
+        public static List<Bounds> bounds { get { return b; } }
+        public static bool tryGetBounds(Vector3 p, out byte i) { i = 0; bool inside = p.x >= -200 && p.x <= 150 && p.z >= -250 && p.z <= 60; if (!inside) i = 255; return inside; }
+    }
+    public class Regions
+    {
+        public static readonly byte REGION_SIZE = 128;
+        public static bool tryGetCoordinate(Vector3 p, out byte x, out byte y) { x = (byte)((p.x + 4096) / 128); y = (byte)((p.z + 4096) / 128); return true; }
+        public static bool tryGetPoint(int x, int y, out Vector3 p) { p = new Vector3(x * 128 - 4096, 0, y * 128 - 4096); return true; }
     }
     public class Carepackage : MonoBehaviour { }
     public class CartographyVolume : MonoBehaviour { }

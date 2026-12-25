@@ -30,7 +30,7 @@ function Press($text) {
 $steam = "$pwd\work\steam"
 $game = "$steam\steamapps\common\Unturned"
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
-mkdir "$game\Modules", "$game\Unturned_Data\Managed", work\fake -Force | Out-Null
+mkdir "$game\Modules", "$game\Worlds\Singleplayer_0", "$game\Unturned_Data\Managed", work\fake -Force | Out-Null
 New-Item HKCU:\Software\Valve\Steam -Force | Out-Null
 Set-ItemProperty HKCU:\Software\Valve\Steam SteamPath $steam
 & "$fw\csc.exe" /nologo /target:library "/out:$game\Unturned_Data\Managed\Assembly-CSharp.dll" test\stubs.cs
@@ -38,6 +38,8 @@ foreach ($n in "mscorlib", "System", "System.Core") { Copy-Item "$fw\$n.dll" "$g
 Copy-Item "$game\Unturned_Data\Managed\Assembly-CSharp.dll" work\fake
 & "$fw\csc.exe" /nologo "/out:work\fake\FakeGame.exe" "/r:$game\Unturned_Data\Managed\Assembly-CSharp.dll" test\fakegame.cs
 if (-not (Test-Path work\fake\FakeGame.exe)) { Say "NG: fake game build"; $bad = $true }
+
+"Items`r`n{`r`n  Respawn_Time`r`n}`r`nZombies`r`n{`r`n}`r`n" | Set-Content "$game\Worlds\Singleplayer_0\Config_NormalDifficulty.txt" -Encoding ascii
 
 # 1. 初回起動
 Start-Process $exe
@@ -88,8 +90,16 @@ Shot "3-link-installed"
 Press "OK"
 Say ("module files: " + ((Get-ChildItem "$game\Modules\UnturnedOverlayLink" -ErrorAction SilentlyContinue | ForEach-Object Name) -join ", "))
 $fake = Start-Process "$pwd\work\fake\FakeGame.exe" -ArgumentList "`"$game`" `"$level`"" -WorkingDirectory "$pwd\work\fake" -RedirectStandardOutput "$pwd\work\fake\out.txt" -PassThru -WindowStyle Hidden
-Start-Sleep 6
+Start-Sleep 9
 Shot "3-link-connected"
+Start-Sleep 13
+Shot "3-areas-waiting"
+Start-Sleep 18
+Shot "3-areas-ready"
+$cfg = [xml](Get-Content "$app\config.xml" -Raw)
+$item = $cfg.Config.Timers.TimerItem | Where-Object Source -eq "Items.Respawn_Time"
+$zombie = $cfg.Config.Timers.TimerItem | Where-Object Source -eq "Zombies.Respawn_Day_Time"
+if ($item.EndUtcTicks -ne "0" -and $zombie.EndUtcTicks -eq "0") { Say "ok: leaving the area started the item timer only (singleplayer)" } else { Say "NG: leave trigger item=$($item.EndUtcTicks) zombie=$($zombie.EndUtcTicks)"; $bad = $true }
 Alive "settings"
 
 # 4. 新しい版を開くと、動いている前の版から引き継ぐか
@@ -114,5 +124,33 @@ $w = [regex]::Match([IO.File]::ReadAllText("$pwd\GameLink.cs"), 'const int Versi
 if ($v -eq $w) { Say "ok: link versions match" } else { Say "NG: link versions differ"; $bad = $true }
 if ((Get-Content "$app\config.xml" -Raw) -match "死亡地点") { Say "ok: pins kept" } else { Say "NG: pins lost"; $bad = $true }
 Stop-Process -Name UnturnedOverlayNext -Force -ErrorAction SilentlyContinue
+
+# 5. タイトル画面では隠れ、遊び始めると出るか
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Win {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  public static bool Visible(string t) { IntPtr h = FindWindow(null, t); return h != IntPtr.Zero && IsWindowVisible(h); }
+}
+"@
+Get-Process UnturnedOverlay*, FakeGame -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep 2
+Remove-Item work\fake\stop-game -ErrorAction SilentlyContinue
+$c = (Get-Content "$app\config.xml" -Raw) -replace '<ShowMode>\d</ShowMode>', '<ShowMode>1</ShowMode>' -replace '<AutoUpdate>true', '<AutoUpdate>false' -replace '<LastVersion>\d+', '<LastVersion>1'
+[IO.File]::WriteAllText("$app\config.xml", $c)
+Start-Process $exe "/tray"
+Start-Sleep 5
+Copy-Item work\fake\FakeGame.exe work\fake\Unturned.exe
+$fake = Start-Process "$pwd\work\fake\Unturned.exe" -ArgumentList "`"$game`" `"$level`"" -WorkingDirectory "$pwd\work\fake" -PassThru -WindowStyle Hidden
+Start-Sleep 4
+$title = [Win]::Visible("Unturned Overlay - Timer")
+Start-Sleep 6
+$play = [Win]::Visible("Unturned Overlay - Timer")
+Shot "5-playing"
+if (-not $title -and $play) { Say "ok: hidden on the title screen, shown while playing" } else { Say "NG: title=$title play=$play"; $bad = $true }
+$fake | Stop-Process -Force
+Get-Process UnturnedOverlay* | Stop-Process -Force
+
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { Say $_.Message }
 if ($bad) { "NG" | Set-Content failed.txt }

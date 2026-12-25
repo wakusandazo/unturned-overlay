@@ -1,6 +1,6 @@
 ﻿// Unturned 連携モジュールの中身 (GameLinkLoader.cs が読み込み、ゲームを起動したまま差し替えられる)
 // Version は、このファイルを変えたときだけ上げる (Overlay.cs の LinkVersion とそろえる)。
-// 地図の有無、自分の現在地と死亡地点、地名、マーカーなどを、このPC内のオーバーレイへ送ります。
+// 地図の有無、自分の現在地と死亡地点、自分が離れた場所の再出現、地名、マーカーなどを、このPC内のオーバーレイへ送ります。
 // ほかのプレイヤーについて送るのは、ゲーム内の地図にも出る「同じグループのマーカー」だけです。
 // ゲームの状態を変えるのは、オーバーレイから自分のマーカーを置く / 消すときだけです。
 // BattlEye を有効にして起動したときは、ゲーム側の仕様で読み込まれません。
@@ -17,7 +17,7 @@ namespace UnturnedOverlayLink
 {
     public class Sender
     {
-        const int Version = 14;
+        const int Version = 15;
         const int Port = 47123;
         UdpClient udp;
         IPEndPoint target;
@@ -29,6 +29,13 @@ namespace UnturnedOverlayLink
         string placesLevel = "", places = "";
         readonly Dictionary<int, long> dropIds = new Dictionary<int, long>();
         readonly List<string> drops = new List<string>();
+        // 自分が離れた場所だけを覚える (キーは区画の番号、値は離れた時刻)
+        readonly Dictionary<int, float> leftZones = new Dictionary<int, float>();
+        readonly Dictionary<int, float> leftCells = new Dictionary<int, float>();
+        readonly HashSet<int> lootedCells = new HashSet<int>();
+        int zone = -1, zoneCandidate = -1, cell = -1, carried = -1;
+        float zoneSince, zoneEntered, nextAreaCheck;
+        string areaLevel = "", left = "";
 
         public void Start()
         {
@@ -118,6 +125,123 @@ namespace UnturnedOverlayLink
                 }
             }
             catch (Exception) { }
+        }
+
+        // 再出現の仕組み (ゲームのソースより):
+        //  ゾンビ  シングルでは、エリアを離れて入り直すと復活する。専用サーバーでは倒してからの時間で復活する
+        //  アイテム  128m 四方の区画ごとに、前の再出現から一定時間がたち、数が足りなければ湧く
+        void WatchAreas(Player player)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (now < nextAreaCheck) return;
+            nextAreaCheck = now + 0.25f;
+            if (areaLevel != Level.info.path)
+            {
+                areaLevel = Level.info.path;
+                leftZones.Clear();
+                leftCells.Clear();
+                lootedCells.Clear();
+                zone = zoneCandidate = cell = carried = -1;
+                left = "";
+            }
+            Vector3 position = player.transform.position;
+
+            // エリアの境目を行き来しても反応しすぎないように、2 秒続いたら確定する
+            byte b;
+            int here = LevelNavigation.tryGetBounds(position, out b) && ZoneHasZombies(b) ? b : -1;
+            if (here != zoneCandidate) { zoneCandidate = here; zoneSince = now; }
+            if (here != zone && now - zoneSince >= 2f)
+            {
+                if (zone >= 0)
+                {
+                    leftZones[zone] = zoneSince;
+                    if (zoneSince - zoneEntered >= 5f) left = DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
+                }
+                zone = here;
+                zoneEntered = zoneSince;
+                if (zone >= 0) leftZones.Remove(zone);
+            }
+
+            byte cx, cy;
+            int nowCell = Regions.tryGetCoordinate(position, out cx, out cy) ? cx * 256 + cy : -1;
+            int count = CountItems(player);
+            if (carried >= 0 && count > carried && nowCell >= 0) lootedCells.Add(nowCell);
+            carried = count;
+            if (nowCell != cell)
+            {
+                if (cell >= 0 && CellNeedsItems(cell)) leftCells[cell] = now;
+                lootedCells.Remove(cell);
+                cell = nowCell;
+                leftCells.Remove(cell);
+            }
+        }
+
+        static bool ZoneHasZombies(byte b)
+        {
+            return LevelZombies.zombies != null && b < LevelZombies.zombies.Length
+                && LevelZombies.zombies[b] != null && LevelZombies.zombies[b].Count > 0;
+        }
+
+        static int CountItems(Player player)
+        {
+            int n = 0;
+            if (player.inventory.items != null)
+                foreach (Items page in player.inventory.items)
+                    if (page != null && page.items != null) n += page.items.Count;
+            return n;
+        }
+
+        // その区画に足りないアイテムの数 (サーバー側の情報があるシングルプレイのときだけ分かる)
+        static int Missing(int c)
+        {
+            int spawns = LevelItems.spawns[c / 256, c % 256].Count;
+            return (int)(spawns * Provider.modeConfigData.Items.Spawn_Chance) - ItemManager.regions[c / 256, c % 256].items.Count;
+        }
+
+        bool CellNeedsItems(int c)
+        {
+            if (LevelItems.spawns == null || LevelItems.spawns[c / 256, c % 256].Count == 0) return false;
+            if (Provider.isServer && ItemManager.regions != null) return Missing(c) > 0;
+            return lootedCells.Contains(c);   // サーバーに参加中は、自分が何か拾った区画だけ
+        }
+
+        // state: 1 = 条件成立、0 = 残り時間が分かる、-1 = 経過時間だけ分かる
+        static void AddArea(StringBuilder sb, string kind, Vector3 min, Vector3 max, int state, float seconds)
+        {
+            Vector2 a = Project(min), b = Project(max);
+            Add(sb, "area", kind + "," + Num(Math.Min(a.x, b.x)) + "," + Num(Math.Min(a.y, b.y)) + ","
+                + Num(Math.Max(a.x, b.x)) + "," + Num(Math.Max(a.y, b.y)) + "," + state + "," + Num(seconds));
+        }
+
+        void AddAreas(StringBuilder sb)
+        {
+            float now = Time.realtimeSinceStartup;
+            int sent = 0;
+            foreach (KeyValuePair<int, float> z in leftZones)
+            {
+                if (z.Key >= LevelNavigation.bounds.Count) continue;
+                Bounds b = LevelNavigation.bounds[z.Key];
+                AddArea(sb, "zombie", b.min, b.max, Provider.isServer ? 1 : -1, now - z.Value);
+                if (++sent >= 40) break;
+            }
+            sent = 0;
+            foreach (KeyValuePair<int, float> c in leftCells)
+            {
+                Vector3 min;
+                if (!Regions.tryGetPoint(c.Key / 256, c.Key % 256, out min)) continue;
+                Vector3 max = new Vector3(min.x + Regions.REGION_SIZE, 0f, min.z + Regions.REGION_SIZE);
+                int state = -1;
+                float seconds = now - c.Value;
+                if (Provider.isServer && ItemManager.regions != null)
+                {
+                    float wait = ItemManager.regions[c.Key / 256, c.Key % 256].lastRespawn + Provider.modeConfigData.Items.Respawn_Time - now;
+                    bool ready = wait <= 0f || Missing(c.Key) <= 0;
+                    state = ready ? 1 : 0;
+                    seconds = ready ? 0f : wait;
+                }
+                AddArea(sb, "item", min, max, state, seconds);
+                if (++sent >= 60) break;
+            }
         }
 
         static string Clean(string text)
@@ -220,6 +344,8 @@ namespace UnturnedOverlayLink
                     death = "";
                     placesLevel = "";
                     dropIds.Clear();
+                    areaLevel = "";
+                    left = "";
                 }
                 return sb.ToString();
             }
@@ -231,6 +357,9 @@ namespace UnturnedOverlayLink
             }
             if (hasChart || hasGps) lastMapTime = Time.realtimeSinceStartup;
             SearchDrops();
+            WatchAreas(player);
+            Add(sb, "server", Bit(Provider.isServer));
+            if (left != "") Add(sb, "left", left);
             Add(sb, "level", Level.info.path);
             Add(sb, "night", Bit(LightingManager.isNighttime));
             Add(sb, "chart", Bit(hasChart));
@@ -250,7 +379,11 @@ namespace UnturnedOverlayLink
             if (Provider.isServer) Add(sb, "despawn", Num(Provider.modeConfigData.Items.Despawn_Dropped_Time));
             if (death != "") Add(sb, "death", death);
             foreach (string drop in drops) Add(sb, "drop", drop);
-            if ((hasChart || hasGps) && Provider.modeConfigData.Gameplay.Group_Map) AddMarkers(sb, player);
+            if ((hasChart || hasGps) && Provider.modeConfigData.Gameplay.Group_Map)
+            {
+                AddMarkers(sb, player);
+                AddAreas(sb);
+            }
             if (hasGps) sb.Append(Places());
             return sb.ToString();
         }

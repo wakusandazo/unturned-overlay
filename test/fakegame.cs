@@ -15,8 +15,7 @@ static class FakeGame
         Application.DataPath = Path.Combine(game, "Unturned_Data");
         Level.isLoaded = true;
         Level.info = new LevelInfo { path = a[1] };
-        Provider.isConnected = true;
-        Provider.modeConfigData = new ModeConfigData();
+                Provider.modeConfigData = new ModeConfigData();
         Player me = new Player();
         me.transform.position = new Vector3(50, 0, -80);
         me.inventory.items = new Items[9];
@@ -33,8 +32,12 @@ static class FakeGame
         MethodInfo update = loader.GetType().GetMethod("Update", f);
         FieldInfo tick = loader.GetType().GetField("tick", f);
         string last = null;
+        DateTime started = DateTime.UtcNow;
         while (!File.Exists("stop-game"))
         {
+            double sec = (DateTime.UtcNow - started).TotalSeconds;
+            Provider.isConnected = sec > 5;                         // はじめの 5 秒はタイトル画面
+            if (sec > 14) me.transform.position = new Vector3(260, 0, 20);   // 町を離れる
             update.Invoke(loader, null);
             Action now = (Action)tick.GetValue(loader);
             string name = now == null ? "(none)" : now.Target.GetType().Assembly.GetName().Name;

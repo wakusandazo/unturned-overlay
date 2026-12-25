@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("14.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("15.0.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -36,7 +36,7 @@ namespace UnturnedOverlay
         public bool Notified = false;
         public string Source = "";   // サーバー設定から作ったときの項目名
         public bool Repeat = false;
-        public int Trigger = 0;       // 自動で開始: 0 なし 1 死亡 2 救援物資 3 夜 4 朝 5 ゲーム参加
+        public int Trigger = 0;       // 自動で開始: 0 なし 1 死亡 2 救援物資 3 夜 4 朝 5 ゲーム参加 6 町を離れた
         public string Origin = "";   // "SP" = シングルプレイ設定と自動で同期
 
         [XmlIgnore]
@@ -92,6 +92,9 @@ namespace UnturnedOverlay
         public int ShowMode = 0;       // 0: ゲームが手前のときだけ  1: ゲームの起動中  2: 常に
         public bool HideIdle = false;
         public bool HideInMenus = true;
+        public bool OnlyPlaying = true;
+        public bool ShowAreas = true;
+        public bool LeaveTriggerAdded = false;
         public int Volume = 60;
         public int SoundType = 0;
         public bool AutoUpdate = true;
@@ -402,6 +405,14 @@ namespace UnturnedOverlay
         public string Name = "", Color = "";
     }
 
+    // 再出現の範囲 (地図上の位置は 0～1)
+    class LinkArea
+    {
+        public bool Zombie;
+        public double X0, Y0, X1, Y1, Seconds;
+        public int State;      // 1 = 条件成立、0 = Seconds は残り、-1 = Seconds は経過
+    }
+
     class GameLink
     {
         const int Port = 47123;
@@ -413,6 +424,9 @@ namespace UnturnedOverlay
         public double X, Y, Yaw, Despawn;
         public int Version;
         public LinkPoint Death;
+        public bool Server;               // シングルプレイ (このPCがサーバー役) か
+        public long LeftId;               // 最後に町などのエリアを離れた時刻
+        public List<LinkArea> Areas = new List<LinkArea>();
         public string MapExtra = "";      // 地名とマーカーの元の文字列 (変化の検出用)
         public List<LinkPoint> Drops = new List<LinkPoint>();
         public List<LinkPoint> Markers = new List<LinkPoint>();
@@ -427,7 +441,8 @@ namespace UnturnedOverlay
         }
 
         public bool Ready { get { return udp != null; } }
-        public bool Alive { get { return (DateTime.UtcNow - lastSeen).TotalSeconds < 10; } }
+        public double SeenAgo { get { return (DateTime.UtcNow - lastSeen).TotalSeconds; } }
+        public bool Alive { get { return SeenAgo < 10; } }
 
         public void Close() { if (udp != null) udp.Close(); }
 
@@ -492,6 +507,20 @@ namespace UnturnedOverlay
                 p.Name = a[4];
                 if (p.HasPosition) Markers.Add(p);
             }
+            else if (key == "area")
+            {
+                string[] a = value.Split(',');
+                double[] n = new double[6];
+                if (a.Length != 7) return;
+                for (int i = 0; i < 6; i++)
+                    if (!double.TryParse(a[i + 1], NumberStyles.Float, CultureInfo.InvariantCulture, out n[i])) return;
+                LinkArea p = new LinkArea();
+                p.Zombie = a[0] == "zombie";
+                p.X0 = n[0]; p.Y0 = n[1]; p.X1 = n[2]; p.Y1 = n[3];
+                p.State = (int)n[4];
+                p.Seconds = n[5];
+                Areas.Add(p);
+            }
             else if (key == "place")
             {
                 string[] a = value.Split(new char[] { ',' }, 3);
@@ -511,6 +540,7 @@ namespace UnturnedOverlay
             Drops.Clear();
             Markers.Clear();
             Places.Clear();
+            Areas.Clear();
             StringBuilder extra = new StringBuilder();
             foreach (string line in lines)
             {
@@ -518,13 +548,16 @@ namespace UnturnedOverlay
                 if (i <= 0) continue;
                 string key = line.Substring(0, i), value = line.Substring(i + 1);
                 if (key == "marker" || key == "place") extra.Append(line).Append('|');
-                if (key == "death" || key == "drop" || key == "marker" || key == "place") ReadPoint(key, value);
+                if (key == "death" || key == "drop" || key == "marker" || key == "place" || key == "area") ReadPoint(key, value);
                 else v[key] = value;
             }
             MapExtra = extra.ToString();
             double number;
             Version = Number(v, "version", out number) ? (int)number : 0;
             Despawn = Number(v, "despawn", out number) ? number : 0;
+            Server = Flag(v, "server");
+            long id;
+            LeftId = long.TryParse(Str(v, "left"), NumberStyles.Integer, CultureInfo.InvariantCulture, out id) ? id : 0;
             Playing = Flag(v, "play");
             Chart = Flag(v, "chart");
             Gps = Flag(v, "gps");
@@ -568,7 +601,7 @@ namespace UnturnedOverlay
 
     static class SelfUpdate
     {
-        public const int Version = 14;
+        public const int Version = 15;
         const string Latest = "https://api.github.com/repos/wakusandazo/unturned-overlay/releases/latest";
         const string DownloadPrefix = "https://github.com/wakusandazo/unturned-overlay/releases/download/";
 
@@ -783,7 +816,7 @@ namespace UnturnedOverlay
     // 連携モジュールを作って Unturned\Modules に入れる / 外す
     static class LinkInstaller
     {
-        public const int LinkVersion = 14;     // GameLink.cs を変えたときだけ上げる
+        public const int LinkVersion = 15;     // GameLink.cs を変えたときだけ上げる
         const int LoaderVersion = 1;           // GameLinkLoader.cs を変えたときだけ上げる
         const string ModuleName = "UnturnedOverlayLink";
         const string LoaderName = "UnturnedOverlayLoader";
@@ -1769,6 +1802,8 @@ namespace UnturnedOverlay
             }
 
             string extra = key == "" ? "" : link.MapExtra + app.Cfg.ShowPlaces + app.Cfg.ShowMarkers;
+            if (key != "" && app.Cfg.ShowAreas)
+                foreach (LinkArea a in link.Areas) extra += AreaText(a) + a.X0 + a.Y0;   // 残り時間は 1 秒ごとに変わる
             if (extra != shownExtra) { shownExtra = extra; Invalidate(); }
 
             bool show = autoItem != null && link.HasPosition;
@@ -2022,6 +2057,7 @@ namespace UnturnedOverlay
                         g.FillRectangle(b, whole);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 bool linked = autoItem != null && link != null && link.Alive;
+                if (linked && app.Cfg.ShowAreas) DrawAreas(g, r);
                 if (linked && app.Cfg.ShowPlaces && link.Gps) DrawPlaces(g, r);
                 foreach (Pin p in Pins) DrawPin(g, p, r);
                 if (linked && app.Cfg.ShowMarkers) DrawMarkers(g, r);
@@ -2047,6 +2083,47 @@ namespace UnturnedOverlay
                         new Point(c.Right, c.Top), new Point(c.Right, c.Bottom), new Point(c.Left, c.Bottom) });
                 }
                 DrawEditBorder(g);
+            }
+        }
+
+        double AreaRemaining(LinkArea a)
+        {
+            if (a.State == 1) return 0;
+            if (a.State == 0) return Math.Max(0, a.Seconds);
+            return Math.Max(0, app.RespawnSeconds(a.Zombie) - a.Seconds);
+        }
+
+        string AreaText(LinkArea a)
+        {
+            double rest = AreaRemaining(a);
+            if (rest > 0) return (a.Zombie ? "ゾンビ " : "物資 ") + TimerForm.Format(rest);
+            return a.Zombie ? "ゾンビ復活" : "物資";
+        }
+
+        // 再出現の範囲。条件が成立したら塗りつぶし、待っている間は点線の枠だけにする
+        void DrawAreas(Graphics g, RectangleF r)
+        {
+            foreach (LinkArea a in link.Areas)
+            {
+                Rectangle box = Rectangle.FromLTRB((int)(r.X + a.X0 * r.Width), (int)(r.Y + a.Y0 * r.Height),
+                    (int)(r.X + a.X1 * r.Width), (int)(r.Y + a.Y1 * r.Height));
+                if (box.Width < 2 || box.Height < 2 || !box.IntersectsWith(ClientRectangle)) continue;
+                bool ready = AreaRemaining(a) <= 0;
+                Color c = Theme.Shade(a.Zombie ? Color.FromArgb(200, 90, 255) : Color.FromArgb(255, 200, 40));
+                if (ready)
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(70, c))) g.FillRectangle(b, box);
+                using (Pen pen = new Pen(c, Math.Max(1f, scale)))
+                {
+                    if (!ready) pen.DashStyle = DashStyle.Dash;
+                    g.DrawRectangle(pen, box);
+                }
+                string text = AreaText(a);
+                Size size = TextRenderer.MeasureText(text, smallFont);
+                if (size.Width > box.Width || size.Height > box.Height) continue;   // 入りきらないときは枠だけ
+                Theme.DrawText(g, text, smallFont,
+                    a.Zombie ? new Rectangle(box.X, box.Y, size.Width, size.Height)
+                             : new Rectangle(box.X, box.Bottom - size.Height, size.Width, size.Height), c,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             }
         }
 
@@ -2316,7 +2393,7 @@ namespace UnturnedOverlay
         readonly NumericUpDown seconds = new NumericUpDown();
         readonly CheckBox repeat = new CheckBox();
         readonly ComboBox trigger = new ComboBox();
-        public static readonly string[] Triggers = { "しない", "自分が死んだとき", "救援物資が投下されたとき", "夜になったとき", "朝になったとき", "ゲームに入ったとき" };
+        public static readonly string[] Triggers = { "しない", "自分が死んだとき", "救援物資が投下されたとき", "夜になったとき", "朝になったとき", "ゲームに入ったとき", "町などのエリアを離れたとき" };
 
         public bool RepeatOn { get { return repeat.Checked; } }
         public int Trigger { get { return Math.Max(0, trigger.SelectedIndex); } }
@@ -2611,6 +2688,8 @@ namespace UnturnedOverlay
                 delegate(bool on) { app.Cfg.ShowPlaces = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "ゲーム内のマーカーを表示する (自分とグループ)", app.Cfg.ShowMarkers,
                 delegate(bool on) { app.Cfg.ShowMarkers = on; app.ApplySettings(); });
+            AddCheck(p, new CheckBox(), "離れた場所の再出現の範囲を表示する (紫: ゾンビ、黄: 物資)", app.Cfg.ShowAreas,
+                delegate(bool on) { app.Cfg.ShowAreas = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "死亡地点に自動でピンを立てる", app.Cfg.DeathPin,
                 delegate(bool on) { app.Cfg.DeathPin = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "死亡後、荷物が消えるまでは地図がなくてもマップを出す", app.Cfg.DeathMap,
@@ -2739,6 +2818,8 @@ namespace UnturnedOverlay
                 delegate(bool on) { app.Cfg.ShowTimers = on; app.ApplySettings(); });
             AddCheck(p, showMap, "マップを表示する", app.Cfg.ShowMap,
                 delegate(bool on) { app.Cfg.ShowMap = on; app.ApplySettings(); });
+            AddCheck(p, new CheckBox(), "ゲームプレイ中だけ表示する (タイトルやモード選択では隠す)", app.Cfg.OnlyPlaying,
+                delegate(bool on) { app.Cfg.OnlyPlaying = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "インベントリやメニューを開いている間は隠す", app.Cfg.HideInMenus,
                 delegate(bool on) { app.Cfg.HideInMenus = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "動いていないタイマーは隠す", app.Cfg.HideIdle,
@@ -2904,6 +2985,8 @@ namespace UnturnedOverlay
         IntPtr gameWindow = IntPtr.Zero;
         bool linkInstalled, exclusiveSeen, exclusiveWarned;
         bool lockSeen, cursorFree;
+        uint gamePid;
+        long lastLeftId;
         int centeredCount;
         public string ScreenStatus = "";
         readonly uint ownPid;
@@ -2957,6 +3040,12 @@ namespace UnturnedOverlay
 
             hotkeys.Pressed += OnHotkey;
             SyncSingleplayer(true);
+            if (!Cfg.LeaveTriggerAdded)
+            {
+                Cfg.LeaveTriggerAdded = true;
+                foreach (TimerItem t in Cfg.Timers)
+                    if (t.Trigger == 0 && (t.Source == "Items.Respawn_Time" || t.Source == "Zombies.Respawn_Day_Time")) t.Trigger = 6;
+            }
 
             // フォルダーを移動したときのために登録先を今の場所に合わせる
             if (AutoStart.Enabled) AutoStart.Set(true);
@@ -3037,7 +3126,11 @@ namespace UnturnedOverlay
                 catch (Exception) { }
             }
             focus = lastPidIsGame ? Focus.Game : Focus.Other;
-            if (focus == Focus.Game) gameWindow = window;
+            if (focus == Focus.Game)
+            {
+                gameWindow = window;
+                if (gamePid != pid) { gamePid = pid; lockSeen = false; }   // ゲームを起動し直したら判定もやり直す
+            }
         }
 
         void OnForeground(IntPtr hook, uint evt, IntPtr hWnd, int idObject, int idChild, uint thread, uint time)
@@ -3134,6 +3227,15 @@ namespace UnturnedOverlay
             UpdateVisibility();
         }
 
+        // タイトル、モード選択、読み込み中ではなく、実際に遊んでいるか
+        bool InPlay()
+        {
+            if (!Cfg.OnlyPlaying || Cfg.ShowMode == 2 || focus == Focus.Own) return true;
+            if (link.Alive) return link.Playing;
+            if (link.SeenAgo < 180) return false;   // 読み込み中はゲームが止まり、連絡が途切れる
+            return lockSeen && !cursorFree;         // 連携なし: 視点操作 (マウスの固定) が始まっているか
+        }
+
         bool MenuOpen()
         {
             if (!Cfg.HideInMenus || focus != Focus.Game) return false;
@@ -3178,6 +3280,8 @@ namespace UnturnedOverlay
                 if (wasPlaying && link.Night != wasNight) StartTriggered(link.Night ? 3 : 4);
                 wasNight = link.Night;
             }
+            if (link.Playing && !first && link.LeftId > lastLeftId) StartTriggered(6);
+            if (link.Playing) lastLeftId = Math.Max(lastLeftId, link.LeftId);
             wasPlaying = link.Playing;
             if (!link.Playing) return;
 
@@ -3220,8 +3324,22 @@ namespace UnturnedOverlay
         {
             bool any = false;
             foreach (TimerItem t in Cfg.Timers)
-                if (t.Trigger == trigger) { t.Start(); any = true; }
+            {
+                if (t.Trigger != trigger) continue;
+                // シングルのゾンビは時間では復活しない (入り直すと復活する) ので、タイマーは動かさない
+                if (trigger == 6 && link.Server && t.Source.StartsWith("Zombies.")) continue;
+                t.Start();
+                any = true;
+            }
             if (any) TimersChanged();
+        }
+
+        // サーバーに参加中の目安の秒数。サーバー設定を読み込んだタイマーがあれば、その時間を使う
+        public double RespawnSeconds(bool zombie)
+        {
+            string key = zombie ? "Zombies.Respawn_Day_Time" : "Items.Respawn_Time";
+            foreach (TimerItem t in Cfg.Timers) if (t.Source == key && t.Origin == "") return t.Seconds;
+            return zombie ? 360 : 100;
         }
 
         void RemoveExpiredPins()
@@ -3398,7 +3516,7 @@ namespace UnturnedOverlay
 
         void UpdateVisibility()
         {
-            bool ok = editing || (Allowed() && !MenuOpen());
+            bool ok = editing || (Allowed() && !MenuOpen() && InPlay());
             bool any = editing || !Cfg.HideIdle;
             foreach (TimerItem t in Cfg.Timers) if (t.Running) any = true;
             bool showTimers = ok && Cfg.ShowTimers && any;
@@ -3538,6 +3656,7 @@ namespace UnturnedOverlay
                         target.Name = x.Label;
                         target.Source = x.Key;
                         target.Origin = "SP";
+                        if (x.Key == "Items.Respawn_Time" || x.Key == "Zombies.Respawn_Day_Time") target.Trigger = 6;
                         Cfg.Timers.Add(target);
                     }
                     target.Seconds = seconds;
