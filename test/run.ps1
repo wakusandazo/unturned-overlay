@@ -44,11 +44,11 @@ if (-not (Test-Path work\fake\FakeGame.exe)) { Say "NG: fake game build"; $bad =
 # 版の比較 (整数だけの古い版 < 1.0.0 < 1.0.1 < 1.10.0)
 $check = @'
 $t = [Reflection.Assembly]::LoadFrom("$pwd\UnturnedOverlay.exe").GetType("UnturnedOverlay.SelfUpdate").GetMethod("ToNumber")
-$n = "v17", "v18", "v1.0.0", "v1.0.1", "v1.2.0", "v1.10.0", "v2.0.0" | ForEach-Object { $t.Invoke($null, @($_)) }
+$n = "v17", "v18", "v1.0.0", "v1.0.1", "v1.2.0", "v1.10.0", "v2.0.0" | ForEach-Object { $a = New-Object object[] 1; $a[0] = [string]$_.ToString(); $t.Invoke($null, $a) }
 if (($n -join ",") -eq (($n | Sort-Object -Unique) -join ",") -and $n.Count -eq 7) { "ok" } else { "NG $n" }
 '@
 $check | Set-Content work\check.ps1 -Encoding utf8
-$got = powershell -NoProfile -ExecutionPolicy Bypass -File work\check.ps1
+$got = powershell -NoProfile -ExecutionPolicy Bypass -File work\check.ps1 2>&1
 Say "version order: $got"
 if ("$got" -ne "ok") { $bad = $true }
 
