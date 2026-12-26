@@ -167,5 +167,21 @@ if (-not $title -and $play) { Say "ok: hidden on the title screen, shown while p
 $fake | Stop-Process -Force
 Get-Process UnturnedOverlay* | Stop-Process -Force
 
+# 6. 動いているタイマーがなければ、プレイ中でもタイマーは出ないか
+Start-Sleep 2
+$c = (Get-Content "$app\config.xml" -Raw) -replace '<EndUtcTicks>\d+', '<EndUtcTicks>0'
+[IO.File]::WriteAllText("$app\config.xml", $c)
+Start-Process $exe "/tray"
+Start-Sleep 5
+$fake = Start-Process "$pwd\work\fake\Unturned.exe" -ArgumentList "`"$game`" `"$level`"" -WorkingDirectory "$pwd\work\fake" -PassThru -WindowStyle Hidden
+Start-Sleep 10
+$idle = [Win]::Visible("Unturned Overlay - Timer")
+$map = [Win]::Visible("Unturned Overlay - Map")
+Start-Sleep 10
+$running = [Win]::Visible("Unturned Overlay - Timer")
+if (-not $idle -and $map -and $running) { Say "ok: idle timers are hidden and appear once started" } else { Say "NG: idle=$idle map=$map running=$running"; $bad = $true }
+$fake | Stop-Process -Force
+Get-Process UnturnedOverlay* | Stop-Process -Force
+
 Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime'} -MaxEvents 3 -ErrorAction SilentlyContinue | ForEach-Object { Say $_.Message }
 if ($bad) { "NG" | Set-Content failed.txt }

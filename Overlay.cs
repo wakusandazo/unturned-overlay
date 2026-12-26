@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
 
 namespace UnturnedOverlay
 {
@@ -90,7 +90,8 @@ namespace UnturnedOverlay
         public string KeyStart3 = "Ctrl+F3";
         public string KeyStart4 = "Ctrl+F4";
         public int ShowMode = 0;       // 0: ゲームが手前のときだけ  1: ゲームの起動中  2: 常に
-        public bool HideIdle = false;
+        public bool HideIdle = true;
+        public bool HideIdleMigrated = false;
         public bool HideInMenus = true;
         public bool OnlyPlaying = true;
         public bool ShowAreas = true;
@@ -127,7 +128,7 @@ namespace UnturnedOverlay
         public bool FollowPlayer = true;
         public int GpsImage = 0;           // 0: 衛星写真  1: 地図 (両方持っているとき)
         public bool SoundInBackground = true;
-        public int AutoResetSeconds = 0;
+        public int AutoResetSeconds = 30;
         public int TimerScale = 100;
         public bool AskedAutoStart = false;
         public bool SpAuto = true;
@@ -606,7 +607,7 @@ namespace UnturnedOverlay
 
     static class SelfUpdate
     {
-        public const string Name = "1.0.0";
+        public const string Name = "1.0.1";
         public static readonly int Version = ToNumber(Name);   // 新しさの比較用
 
         // "v1.2.3" を 1002003 にする。v17 までの整数だけの版は 17 のまま (1.0.0 より古い扱いになる)
@@ -3067,6 +3068,13 @@ namespace UnturnedOverlay
                 Cfg.SpKeys.Add("Items.Respawn_Time");
                 Cfg.SpKeys.Add("Vehicles.Respawn_Time");
                 Cfg.SpKeys.Add("Zombies.Respawn_Day_Time");
+            }
+            if (!Cfg.HideIdleMigrated)
+            {
+                // 1.0.1: 動いていないタイマーは隠すのを標準にする (前の版の設定も 1 回だけ切り替える)
+                Cfg.HideIdleMigrated = true;
+                Cfg.HideIdle = true;
+                if (Cfg.AutoResetSeconds == 0) Cfg.AutoResetSeconds = 30;
             }
             if (!Cfg.DeathTimerAdded)
             {
