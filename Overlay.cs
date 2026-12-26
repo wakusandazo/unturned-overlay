@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("17.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -599,13 +599,29 @@ namespace UnturnedOverlay
     class UpdateInfo
     {
         public int Version;
+        public string Name = "";       // 例: 1.2.3
         public string Url = "", Sha256 = "";
         public string Changes = "";
     }
 
     static class SelfUpdate
     {
-        public const int Version = 17;
+        public const string Name = "1.0.0";
+        public static readonly int Version = ToNumber(Name);   // 新しさの比較用
+
+        // "v1.2.3" を 1002003 にする。v17 までの整数だけの版は 17 のまま (1.0.0 より古い扱いになる)
+        public static int ToNumber(string text)
+        {
+            string[] p = text.TrimStart('v').Split('.');
+            int[] n = new int[3];
+            if (p.Length != 1 && p.Length != 3) throw new FormatException(text);
+            for (int i = 0; i < p.Length; i++)
+            {
+                n[i] = int.Parse(p[i], NumberStyles.None, CultureInfo.InvariantCulture);
+                if (n[i] > 999) throw new FormatException(text);
+            }
+            return p.Length == 1 ? n[0] : n[0] * 1000000 + n[1] * 1000 + n[2];
+        }
         const string Latest = "https://api.github.com/repos/wakusandazo/unturned-overlay/releases/latest";
         const string DownloadPrefix = "https://github.com/wakusandazo/unturned-overlay/releases/download/";
 
@@ -653,7 +669,7 @@ namespace UnturnedOverlay
                         return "ダウンロードしたファイルが GitHub の記録と一致しませんでした。";
                 }
                 Directory.CreateDirectory(Home);
-                string exe = Path.Combine(Home, "UnturnedOverlay-v" + info.Version + ".exe");
+                string exe = Path.Combine(Home, "UnturnedOverlay-v" + info.Name + ".exe");
                 File.WriteAllBytes(exe, data);
                 Process.Start(exe, "/tray");
                 return null;
@@ -693,7 +709,8 @@ namespace UnturnedOverlay
                 Dictionary<string, object> root = new System.Web.Script.Serialization.JavaScriptSerializer()
                     .DeserializeObject(text) as Dictionary<string, object>;
                 UpdateInfo info = new UpdateInfo();
-                info.Version = int.Parse(((string)root["tag_name"]).TrimStart('v'), CultureInfo.InvariantCulture);
+                info.Name = ((string)root["tag_name"]).TrimStart('v');
+                info.Version = ToNumber(info.Name);
                 info.Changes = root["body"] as string ?? "";
                 foreach (object x in (object[])root["assets"])
                 {
@@ -2465,7 +2482,7 @@ namespace UnturnedOverlay
             title.AutoSize = true;
             AddWide(title);
             Label body = new Label();
-            body.Text = "v" + SelfUpdate.Version + "  →  v" + info.Version + "\n\n" + info.Changes.Trim()
+            body.Text = "v" + SelfUpdate.Name + "  →  v" + info.Name + "\n\n" + info.Changes.Trim()
                 + "\n\n数秒で新しい版に切り替わります。Unturned は起動したままで大丈夫です。";
             body.AutoSize = true;
             body.MaximumSize = new Size(460, 0);
@@ -2840,7 +2857,7 @@ namespace UnturnedOverlay
             AddCheck(p, new CheckBox(), "アップデートがあったら知らせる", app.Cfg.AutoUpdate,
                 delegate(bool on) { app.Cfg.AutoUpdate = on; app.ApplySettings(); });
             AddButton(p, "アップデートを確認", delegate { app.CheckUpdateNow(this); });
-            AddText(p, "今の版: v" + SelfUpdate.Version);
+            AddText(p, "今の版: v" + SelfUpdate.Name);
             AddButton(p, "オーバーレイを終了する", app.Quit);
         }
 
@@ -3104,7 +3121,7 @@ namespace UnturnedOverlay
             clock.Interval = 250;
             clock.Tick += OnTick;
             clock.Start();
-            if (updated) tray.ShowBalloonTip(5000, "Unturned Overlay", "v" + SelfUpdate.Version + " に更新しました。", ToolTipIcon.Info);
+            if (updated) tray.ShowBalloonTip(5000, "Unturned Overlay", "v" + SelfUpdate.Name + " に更新しました。", ToolTipIcon.Info);
             if (!quiet) OpenSettings();
         }
 
@@ -3461,8 +3478,8 @@ namespace UnturnedOverlay
             Cursor.Current = Cursors.WaitCursor;
             UpdateInfo info = SelfUpdate.Find(out reached);
             Cursor.Current = Cursors.Default;
-            if (info == null && !reached) ShowMessage("GitHub の更新情報を取得できませんでした。\n今の版: v" + SelfUpdate.Version, owner);
-            else if (info == null) ShowMessage("今の版 (v" + SelfUpdate.Version + ") が最新です。", owner);
+            if (info == null && !reached) ShowMessage("GitHub の更新情報を取得できませんでした。\n今の版: v" + SelfUpdate.Name, owner);
+            else if (info == null) ShowMessage("今の版 (v" + SelfUpdate.Name + ") が最新です。", owner);
             else OfferUpdate(info, owner);
         }
 

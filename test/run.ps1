@@ -41,6 +41,17 @@ if (-not (Test-Path work\fake\FakeGame.exe)) { Say "NG: fake game build"; $bad =
 
 "Items`r`n{`r`n  Respawn_Time`r`n}`r`nZombies`r`n{`r`n}`r`n" | Set-Content "$game\Worlds\Singleplayer_0\Config_NormalDifficulty.txt" -Encoding ascii
 
+# 版の比較 (整数だけの古い版 < 1.0.0 < 1.0.1 < 1.10.0)
+$check = @'
+$t = [Reflection.Assembly]::LoadFrom("$pwd\UnturnedOverlay.exe").GetType("UnturnedOverlay.SelfUpdate").GetMethod("ToNumber")
+$n = "v17", "v18", "v1.0.0", "v1.0.1", "v1.2.0", "v1.10.0", "v2.0.0" | ForEach-Object { $t.Invoke($null, @($_)) }
+if (($n -join ",") -eq (($n | Sort-Object -Unique) -join ",") -and $n.Count -eq 7) { "ok" } else { "NG $n" }
+'@
+$check | Set-Content work\check.ps1 -Encoding utf8
+$got = powershell -NoProfile -ExecutionPolicy Bypass -File work\check.ps1
+Say "version order: $got"
+if ("$got" -ne "ok") { $bad = $true }
+
 # 1. 初回起動
 Start-Process $exe
 Start-Sleep 4
@@ -108,7 +119,7 @@ Alive "settings"
 
 # 4. 新しい版を開くと、動いている前の版から引き継ぐか
 Copy-Item "$app\config.xml" work\before.xml
-$s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const int Version = \d+;', 'const int Version = 99;' -replace 'const int LinkVersion = \d+;', 'const int LinkVersion = 98;'
+$s = [IO.File]::ReadAllText("$pwd\Overlay.cs") -replace 'const string Name = "[\d.]+";', 'const string Name = "9.9.9";' -replace 'const int LinkVersion = \d+;', 'const int LinkVersion = 98;'
 $l = [IO.File]::ReadAllText("$pwd\GameLink.cs") -replace 'const int Version = \d+;', 'const int Version = 98;'
 [IO.File]::WriteAllText("$pwd\work\NextLink.cs", $l, (New-Object Text.UTF8Encoding $true))
 [IO.File]::WriteAllText("$pwd\work\Next.cs", $s, (New-Object Text.UTF8Encoding $true))
