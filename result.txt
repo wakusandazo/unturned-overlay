@@ -1,0 +1,21 @@
+commit f167552090da54ecaff44476e9f3f0fd693cf62c
+version order: ok
+ok: running (first run)
+ok: running (tray)
+ok: running (linked)
+module files: payload.txt, UnturnedOverlayLink_17_639339479584781685.bytes, UnturnedOverlayLink.module, UnturnedOverlayLoader.dll
+ok: leaving the area started the item timer only (singleplayer)
+ok: coming back reset the item timer
+ok: running (settings)
+ok: new version took over
+module: UnturnedOverlayLink_17_639339479584781685
+module: UnturnedOverlayLink_98_639339480270084835
+ok: module was swapped while the game kept running
+ok: placed in Documents
+ok: link versions match
+ok: pins kept
+ok: hidden on the title screen, shown while playing
+ok: idle timers are hidden and appear once started
+updating from the published v1.0.1 to v1.1.0
+running: C:\Users\runneradmin\Documents\UnturnedOverlay\UnturnedOverlay-v1.1.0.exe
+ok: one-click update from the published release
