@@ -17,7 +17,7 @@ namespace UnturnedOverlayLink
 {
     public class Sender
     {
-        const int Version = 16;
+        const int Version = 17;
         const int Port = 47123;
         UdpClient udp;
         IPEndPoint target;
@@ -33,6 +33,7 @@ namespace UnturnedOverlayLink
         readonly Dictionary<int, float> leftZones = new Dictionary<int, float>();
         readonly Dictionary<int, float> leftCells = new Dictionary<int, float>();
         readonly HashSet<int> lootedCells = new HashSet<int>();
+        readonly Dictionary<int, string> buildings = new Dictionary<int, string>();   // 区画ごとの建物の範囲 (作り直さないように保存)
         int zone = -1, zoneCandidate = -1, cell = -1, carried = -1;
         float zoneSince, zoneEntered, nextAreaCheck;
         string areaLevel = "", left = "", back = "";
@@ -144,6 +145,7 @@ namespace UnturnedOverlayLink
                 leftZones.Clear();
                 leftCells.Clear();
                 lootedCells.Clear();
+                buildings.Clear();
                 zone = zoneCandidate = cell = carried = lastLeft = -1;
                 left = back = "";
             }
@@ -240,12 +242,77 @@ namespace UnturnedOverlayLink
             return lootedCells.Contains(c);   // サーバーに参加中は、自分が何か拾った区画だけ
         }
 
+        // アイテムの湧く位置を 7m 以内どうしでまとめると、ほぼ建物の形になる。
+        // 屋外に 1 つだけある位置は除く (その区画にそれしかないときは残す)
+        string Buildings(int c)
+        {
+            string text;
+            if (buildings.TryGetValue(c, out text)) return text;
+            List<ItemSpawnpoint> spawns = LevelItems.spawns[c / 256, c % 256];
+            List<float[]> boxes = new List<float[]>();    // x0, z0, x1, z1, 個数
+            bool[] used = new bool[spawns.Count];
+            for (int first = 0; first < spawns.Count; first++)
+            {
+                if (used[first]) continue;
+                used[first] = true;
+                List<int> group = new List<int>();
+                group.Add(first);
+                Vector3 p = spawns[first].point;
+                float[] box = { p.x, p.z, p.x, p.z, 0f };
+                for (int g = 0; g < group.Count; g++)
+                {
+                    Vector3 a = spawns[group[g]].point;
+                    box[0] = Math.Min(box[0], a.x); box[1] = Math.Min(box[1], a.z);
+                    box[2] = Math.Max(box[2], a.x); box[3] = Math.Max(box[3], a.z);
+                    for (int i = 0; i < spawns.Count; i++)
+                    {
+                        if (used[i]) continue;
+                        Vector3 b = spawns[i].point;
+                        if ((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) > 49f) continue;
+                        used[i] = true;
+                        group.Add(i);
+                    }
+                }
+                box[0] -= 2f; box[1] -= 2f; box[2] += 2f; box[3] += 2f;   // 壁までの余白
+                box[4] = group.Count;
+                boxes.Add(box);
+            }
+            // 重なった箱は 1 つにする
+            for (int i = 0; i < boxes.Count; i++)
+                for (int j = i + 1; j < boxes.Count; j++)
+                {
+                    float[] a = boxes[i], b = boxes[j];
+                    if (a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3]) continue;
+                    a[0] = Math.Min(a[0], b[0]); a[1] = Math.Min(a[1], b[1]);
+                    a[2] = Math.Max(a[2], b[2]); a[3] = Math.Max(a[3], b[3]);
+                    a[4] += b[4];
+                    boxes.RemoveAt(j);
+                    i = -1;   // 広がった箱がほかと重なることがあるので、最初から見直す
+                    break;
+                }
+            bool any = false;
+            foreach (float[] b in boxes) if (b[4] >= 2f) any = true;
+            StringBuilder sb = new StringBuilder();
+            foreach (float[] b in boxes)
+            {
+                if (any && b[4] < 2f) continue;
+                Vector2 p = Project(new Vector3(b[0], 0f, b[1])), q = Project(new Vector3(b[2], 0f, b[3]));
+                sb.Append('|').Append(Short(Math.Min(p.x, q.x))).Append(',').Append(Short(Math.Min(p.y, q.y)))
+                    .Append(',').Append(Short(Math.Max(p.x, q.x))).Append(',').Append(Short(Math.Max(p.y, q.y)));
+            }
+            text = sb.ToString();
+            buildings[c] = text;
+            return text;
+        }
+
+        static string Short(float v) { return v.ToString("0.0000", CultureInfo.InvariantCulture); }
+
         // state: 1 = 条件成立、0 = 残り時間が分かる、-1 = 経過時間だけ分かる
-        static void AddArea(StringBuilder sb, string kind, Vector3 min, Vector3 max, int state, float seconds)
+        static void AddArea(StringBuilder sb, string kind, Vector3 min, Vector3 max, int state, float seconds, string boxes)
         {
             Vector2 a = Project(min), b = Project(max);
             Add(sb, "area", kind + "," + Num(Math.Min(a.x, b.x)) + "," + Num(Math.Min(a.y, b.y)) + ","
-                + Num(Math.Max(a.x, b.x)) + "," + Num(Math.Max(a.y, b.y)) + "," + state + "," + Num(seconds));
+                + Num(Math.Max(a.x, b.x)) + "," + Num(Math.Max(a.y, b.y)) + "," + state + "," + Num(seconds) + boxes);
         }
 
         void AddAreas(StringBuilder sb)
@@ -256,10 +323,11 @@ namespace UnturnedOverlayLink
             {
                 if (z.Key >= LevelNavigation.bounds.Count) continue;
                 Bounds b = LevelNavigation.bounds[z.Key];
-                AddArea(sb, "zombie", b.min, b.max, Provider.isServer ? 1 : -1, now - z.Value);
+                AddArea(sb, "zombie", b.min, b.max, Provider.isServer ? 1 : -1, now - z.Value, "");
                 if (++sent >= 40) break;
             }
             sent = 0;
+            int length = 0;
             foreach (KeyValuePair<int, float> c in leftCells)
             {
                 Vector3 min;
@@ -274,7 +342,10 @@ namespace UnturnedOverlayLink
                     state = ready ? 1 : 0;
                     seconds = ready ? 0f : wait;
                 }
-                AddArea(sb, "item", min, max, state, seconds);
+                string boxes = Buildings(c.Key);
+                length += boxes.Length;
+                if (length > 30000) boxes = "";   // 1 回に送れる大きさを超えないように、残りは区画だけ送る
+                AddArea(sb, "item", min, max, state, seconds, boxes);
                 if (++sent >= 60) break;
             }
         }

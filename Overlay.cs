@@ -23,7 +23,7 @@ using System.Xml.Serialization;
 [assembly: System.Reflection.AssemblyCompany("wakusandazo")]
 [assembly: System.Reflection.AssemblyDescription("Unturned timer and map overlay - https://github.com/wakusandazo/unturned-overlay")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace UnturnedOverlay
 {
@@ -95,6 +95,7 @@ namespace UnturnedOverlay
         public bool HideInMenus = true;
         public bool OnlyPlaying = true;
         public bool ShowAreas = true;
+        public bool AreaBuildings = true;
         public bool ShowBosses = true;
         public bool LeaveTriggerAdded = false;
         public int Volume = 60;
@@ -412,6 +413,7 @@ namespace UnturnedOverlay
     {
         public bool Zombie;
         public double X0, Y0, X1, Y1, Seconds;
+        public List<double[]> Boxes = new List<double[]>();   // 建物ごとの範囲
         public int State;      // 1 = 条件成立、0 = Seconds は残り、-1 = Seconds は経過
     }
 
@@ -512,7 +514,8 @@ namespace UnturnedOverlay
             }
             else if (key == "area")
             {
-                string[] a = value.Split(',');
+                string[] parts = value.Split('|');
+                string[] a = parts[0].Split(',');
                 double[] n = new double[6];
                 if (a.Length != 7) return;
                 for (int i = 0; i < 6; i++)
@@ -522,6 +525,15 @@ namespace UnturnedOverlay
                 p.X0 = n[0]; p.Y0 = n[1]; p.X1 = n[2]; p.Y1 = n[3];
                 p.State = (int)n[4];
                 p.Seconds = n[5];
+                for (int k = 1; k < parts.Length; k++)
+                {
+                    string[] t = parts[k].Split(',');
+                    double[] box = new double[4];
+                    bool good = t.Length == 4;
+                    for (int i = 0; good && i < 4; i++)
+                        good = double.TryParse(t[i], NumberStyles.Float, CultureInfo.InvariantCulture, out box[i]);
+                    if (good) p.Boxes.Add(box);
+                }
                 Areas.Add(p);
             }
             else if (key == "place" || key == "boss")
@@ -607,7 +619,7 @@ namespace UnturnedOverlay
 
     static class SelfUpdate
     {
-        public const string Name = "1.0.1";
+        public const string Name = "1.1.0";
         public static readonly int Version = ToNumber(Name);   // 新しさの比較用
 
         // "v1.2.3" を 1002003 にする。v17 までの整数だけの版は 17 のまま (1.0.0 より古い扱いになる)
@@ -838,7 +850,7 @@ namespace UnturnedOverlay
     // 連携モジュールを作って Unturned\Modules に入れる / 外す
     static class LinkInstaller
     {
-        public const int LinkVersion = 16;     // GameLink.cs を変えたときだけ上げる
+        public const int LinkVersion = 17;     // GameLink.cs を変えたときだけ上げる
         const int LoaderVersion = 1;           // GameLinkLoader.cs を変えたときだけ上げる
         const string ModuleName = "UnturnedOverlayLink";
         const string LoaderName = "UnturnedOverlayLoader";
@@ -1823,7 +1835,7 @@ namespace UnturnedOverlay
                 Invalidate();
             }
 
-            string extra = key == "" ? "" : link.MapExtra + app.Cfg.ShowPlaces + app.Cfg.ShowMarkers + app.Cfg.ShowBosses;
+            string extra = key == "" ? "" : link.MapExtra + app.Cfg.ShowPlaces + app.Cfg.ShowMarkers + app.Cfg.ShowBosses + app.Cfg.AreaBuildings;
             if (key != "" && app.Cfg.ShowAreas)
                 foreach (LinkArea a in link.Areas) extra += AreaText(a) + a.X0 + a.Y0;   // 残り時間は 1 秒ごとに変わる
             if (extra != shownExtra) { shownExtra = extra; Invalidate(); }
@@ -2119,8 +2131,8 @@ namespace UnturnedOverlay
         string AreaText(LinkArea a)
         {
             double rest = AreaRemaining(a);
-            if (rest > 0) return (a.Zombie ? "ゾンビ " : "物資 ") + TimerForm.Format(rest);
-            return a.Zombie ? "ゾンビ復活" : "物資";
+            if (rest > 0) return (a.Zombie ? "ゾンビ " : "アイテム ") + TimerForm.Format(rest);
+            return a.Zombie ? "ゾンビ復活" : "アイテム";
         }
 
         // 再出現の範囲。条件が成立したら塗りつぶし、待っている間は点線の枠だけにする
@@ -2132,22 +2144,40 @@ namespace UnturnedOverlay
                     (int)(r.X + a.X1 * r.Width), (int)(r.Y + a.Y1 * r.Height));
                 if (box.Width < 2 || box.Height < 2 || !box.IntersectsWith(ClientRectangle)) continue;
                 bool ready = AreaRemaining(a) <= 0;
-                Color c = Theme.Shade(a.Zombie ? Color.FromArgb(200, 90, 255) : Color.FromArgb(255, 200, 40));
-                if (ready)
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(70, c))) g.FillRectangle(b, box);
+                Color c = Theme.Shade(a.Zombie ? Color.FromArgb(200, 90, 255) : Color.FromArgb(70, 215, 255));
+                List<Rectangle> parts = new List<Rectangle>();
+                if (app.Cfg.AreaBuildings)
+                    foreach (double[] b in a.Boxes)
+                        parts.Add(Rectangle.FromLTRB((int)(r.X + b[0] * r.Width), (int)(r.Y + b[1] * r.Height),
+                            (int)(r.X + b[2] * r.Width) + 1, (int)(r.Y + b[3] * r.Height) + 1));
+                bool byBuilding = parts.Count > 0;
+                if (!byBuilding) parts.Add(box);
+                Rectangle around = parts[0];
+                using (SolidBrush fill = new SolidBrush(Color.FromArgb(byBuilding ? 110 : 70, c)))
                 using (Pen pen = new Pen(c, Math.Max(1f, scale)))
                 {
                     if (!ready) pen.DashStyle = DashStyle.Dash;
-                    g.DrawRectangle(pen, box);
+                    foreach (Rectangle part in parts)
+                    {
+                        around = Rectangle.Union(around, part);
+                        if (ready) g.FillRectangle(fill, part);
+                        g.DrawRectangle(pen, part);
+                    }
                 }
                 string text = AreaText(a);
                 Size size = TextRenderer.MeasureText(text, smallFont);
                 // 端にかかっているときは、見えている部分に書く。入りきらないときは枠だけ
-                Rectangle seen = Rectangle.Intersect(box, new Rectangle(2, Editing ? Px(32) : 2, ClientSize.Width - 4, ClientSize.Height - 4));
+                Rectangle view = new Rectangle(2, Editing ? Px(32) : 2, ClientSize.Width - 4, ClientSize.Height - 4);
+                Rectangle seen = Rectangle.Intersect(box, view);
                 if (size.Width > seen.Width || size.Height > seen.Height) continue;
-                Theme.DrawText(g, text, smallFont,
-                    new Rectangle(seen.X + (seen.Width - size.Width) / 2,
-                        a.Zombie ? seen.Y + 1 : seen.Y + (seen.Height - size.Height) / 2, size.Width, size.Height), c,
+                int tx = seen.X + (seen.Width - size.Width) / 2, ty = a.Zombie ? seen.Y + 1 : seen.Y + (seen.Height - size.Height) / 2;
+                if (byBuilding)
+                {
+                    // 建物を隠さないように、すぐ下に書く
+                    tx = Math.Max(view.X, Math.Min(around.X + (around.Width - size.Width) / 2, view.Right - size.Width));
+                    ty = Math.Max(view.Y, Math.Min(around.Bottom + 1, view.Bottom - size.Height));
+                }
+                Theme.DrawText(g, text, smallFont, new Rectangle(tx, ty, size.Width, size.Height), c,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             }
         }
@@ -2736,8 +2766,10 @@ namespace UnturnedOverlay
                 delegate(bool on) { app.Cfg.ShowPlaces = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "ゲーム内のマーカーを表示する (自分とグループ)", app.Cfg.ShowMarkers,
                 delegate(bool on) { app.Cfg.ShowMarkers = on; app.ApplySettings(); });
-            AddCheck(p, new CheckBox(), "離れた場所の再出現の範囲を表示する (紫: ゾンビ、黄: 物資)", app.Cfg.ShowAreas,
+            AddCheck(p, new CheckBox(), "離れた場所の再出現の範囲を表示する (紫: ゾンビ、水色: アイテム)", app.Cfg.ShowAreas,
                 delegate(bool on) { app.Cfg.ShowAreas = on; app.ApplySettings(); });
+            AddCheck(p, new CheckBox(), "アイテムの範囲を建物ごとに表示する (オフ: 128m の区画)", app.Cfg.AreaBuildings,
+                delegate(bool on) { app.Cfg.AreaBuildings = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "ボスとメガゾンビの位置を表示する (シングルと PvE)", app.Cfg.ShowBosses,
                 delegate(bool on) { app.Cfg.ShowBosses = on; app.ApplySettings(); });
             AddCheck(p, new CheckBox(), "死亡地点に自動でピンを立てる", app.Cfg.DeathPin,

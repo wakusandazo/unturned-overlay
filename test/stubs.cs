@@ -88,8 +88,8 @@ namespace SDG.Unturned
     public class ItemData { }
     public class ItemRegion { public List<ItemData> items = new List<ItemData>(); public float lastRespawn; }
     public class ItemManager { static ItemRegion[,] r = Make(); static ItemRegion[,] Make() { ItemRegion[,] x = new ItemRegion[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) x[i, j] = new ItemRegion(); return x; } public static ItemRegion[,] regions { get { return r; } } }
-    public class ItemSpawnpoint { }
-    public class LevelItems { static List<ItemSpawnpoint>[,] s = Make(); static List<ItemSpawnpoint>[,] Make() { List<ItemSpawnpoint>[,] x = new List<ItemSpawnpoint>[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) { x[i, j] = new List<ItemSpawnpoint>(); for (int k = 0; k < 10; k++) x[i, j].Add(new ItemSpawnpoint()); } return x; } public static List<ItemSpawnpoint>[,] spawns { get { return s; } } }
+    public class ItemSpawnpoint { public Vector3 point { get; set; } }
+    public class LevelItems { static List<ItemSpawnpoint>[,] s = Make(); static List<ItemSpawnpoint>[,] Make() { List<ItemSpawnpoint>[,] x = new List<ItemSpawnpoint>[64, 64]; for (int i = 0; i < 64; i++) for (int j = 0; j < 64; j++) { x[i, j] = new List<ItemSpawnpoint>(); for (int k = 0; k < 10; k++) x[i, j].Add(new ItemSpawnpoint { point = new Vector3(i * 128 - 4096 + (k == 9 ? 118 : k < 5 ? 15 + k * 5 : 60 + k * 4), 0, j * 128 - 4096 + (k == 9 ? 10 : k < 5 ? 80 + k % 2 * 6 : 40 + k % 3 * 6)) }); } return x; } public static List<ItemSpawnpoint>[,] spawns { get { return s; } } }
     public class ZombieSpawnpoint { }
     public class LevelZombies { static List<ZombieSpawnpoint>[] z = { new List<ZombieSpawnpoint> { new ZombieSpawnpoint() } }; public static List<ZombieSpawnpoint>[] zombies { get { return z; } } }
     public enum EZombieSpeciality { NONE, NORMAL, MEGA, BOSS_FIRE }
